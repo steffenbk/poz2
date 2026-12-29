@@ -218,7 +218,12 @@ impl CalloutLog {
     }
 
     /// Write down what happened since the last look.
+    #[cfg(test)]
     fn update(&mut self, world: &SimWorld, viewer: Viewer) {
+        self.update_with_media(world, viewer, None);
+    }
+
+    fn update_with_media(&mut self, world: &SimWorld, viewer: Viewer, media: Option<&crate::mod_media::ArmyMedia>) {
         let before = self.look.take();
         if before.as_ref().is_some_and(|b| b.tick == world.tick && b.seed == world.seed && b.viewer == viewer) {
             self.look = before;
@@ -235,7 +240,7 @@ impl CalloutLog {
             self.note_losses(before, &now);
             self.note_upgrades(world, viewer);
         }
-        self.note_events(world, viewer, watched.map(|b| b.tick));
+        self.note_events(world, viewer, watched.map(|b| b.tick), media);
         self.note_incoming(world, viewer);
         self.look = Some(now);
     }
@@ -280,7 +285,7 @@ impl CalloutLog {
 
     /// The sim's own list of events. The viewer's side of it reaches back to before the log
     /// was started; the enemy's is only listed while it can be checked against the fog.
-    fn note_events(&mut self, world: &SimWorld, viewer: Viewer, watched_from: Option<u64>) {
+    fn note_events(&mut self, world: &SimWorld, viewer: Viewer, watched_from: Option<u64>, media: Option<&crate::mod_media::ArmyMedia>) {
         let seen = self.last_event;
         for event in world.events.iter().filter(|e| e.id > seen) {
             self.last_event = self.last_event.max(event.id);
@@ -308,7 +313,11 @@ impl CalloutLog {
                 }
                 SimEventKind::SquadReady if own => (CalloutKind::UnitReady, event.label.clone()),
                 SimEventKind::UnitReady | SimEventKind::BuildingComplete if own => {
-                    let label = event.label.trim_end_matches('!');
+                    if media.is_some_and(|m| !m.building_names.is_empty()) && crate::mod_media::paired_ready(world, event) {
+                        continue;
+                    }
+                    let custom = crate::mod_media::completion(media, world, viewer.player, event);
+                    let label = custom.as_deref().unwrap_or(&event.label).trim_end_matches('!');
                     match tech_researcher(world, event) {
                         Some(owner) => {
                             let text = tech_line(viewer, owner, event.team, label);
@@ -561,6 +570,7 @@ fn spawn_callout_log(mut commands: Commands) {
 }
 
 fn collect_callouts(
+    media: Option<Res<crate::mod_media::ArmyMedia>>,
     sim: Res<SimResource>,
     hud: Option<Res<ObserverHud>>,
     lobby: Option<Res<LobbyState>>,
@@ -571,7 +581,7 @@ fn collect_callouts(
     }
     let mode = hud.map_or(ViewerMode::Player, |hud| hud.mode);
     let viewer = Viewer::of(&sim, mode);
-    log.bypass_change_detection().update(&sim.world, viewer);
+    log.bypass_change_detection().update_with_media(&sim.world, viewer, media.as_deref());
 }
 
 /// The keys, the wheel and the buttons.
@@ -764,6 +774,25 @@ mod tests {
             source_mortar: true,
             source_squad: None,
         }
+    }
+
+    #[test]
+    fn custom_army_shows_one_completion_at_its_own_building() {
+        let mut world = battle();
+        let own = world.buildings.iter().find(|b| b.owner == 0 && b.kind == poz2_sim::BuildingKind::Hq).unwrap();
+        let at = (own.x, own.z);
+        let mut media = crate::mod_media::ArmyMedia::default();
+        media.building_names.insert("Hq".into(), "Field base".into());
+        let mut log = watching(&world, PLAYER);
+        world.tick += 1;
+        event(&mut world, 0, SimEventKind::UnitReady, "HQ COMPLETE!", at);
+        event(&mut world, 0, SimEventKind::BuildingComplete, "HQ COMPLETE", at);
+        event(&mut world, 0, SimEventKind::UnitReady, "Other upgrade!", FAR);
+        log.update_with_media(&world, PLAYER, Some(&media));
+        let labels: Vec<_> = log.entries.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(labels.len(), 2);
+        assert!(labels.contains(&"Field base complete"));
+        assert!(labels.contains(&"Other upgrade"));
     }
 
     fn watching(world: &SimWorld, viewer: Viewer) -> CalloutLog {

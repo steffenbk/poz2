@@ -9,12 +9,14 @@ use bevy::render::mesh::{
 use std::collections::HashMap;
 
 pub struct Infantry {
+    pub uniform: bool,
     pub mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
     pub skins: HashMap<UnitArtKind, SubmeshSkinData>,
 }
 
 pub struct Source {
+    uniform: bool,
     mesh: Mesh,
     bones: Vec<(String, Mat4)>,
 }
@@ -121,7 +123,11 @@ pub fn decode(data: &[u8]) -> Result<Source> {
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights)
         .with_inserted_indices(Indices::U32(idx));
-    Ok(Source { mesh, bones })
+    Ok(Source {
+        uniform: skin.name() == Some("POZ2_uniform"),
+        mesh,
+        bones,
+    })
 }
 
 fn bind(
@@ -171,6 +177,7 @@ pub fn upload(
         .filter_map(|(kind, skel)| Some((*kind, bind(&src, skel, poses)?)))
         .collect();
     Infantry {
+        uniform: src.uniform,
         mesh: meshes.add(src.mesh),
         material: mats.add(StandardMaterial {
             perceptual_roughness: 0.91,
@@ -189,6 +196,7 @@ mod tests {
     #[test]
     fn incompatible_sockets_fall_back_without_allocating_poses() {
         let src = Source {
+            uniform: false,
             mesh: Mesh::new(PrimitiveTopology::TriangleList, default()),
             bones: vec![("unmatched".into(), Mat4::IDENTITY)],
         };

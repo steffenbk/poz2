@@ -54,6 +54,39 @@ impl ArmyMedia {
     }
 }
 
+/// The sim emits both UnitReady and BuildingComplete for one structure.
+/// Match the pair by time and location without changing simulation or replay data.
+pub fn paired_ready(world: &poz2_sim::SimWorld, ev: &poz2_sim::SimEvent) -> bool {
+    use poz2_sim::SimEventKind as E;
+    ev.kind == E::UnitReady
+        && world.events.iter().any(|e| {
+            e.kind == E::BuildingComplete
+                && e.team == ev.team
+                && e.tick == ev.tick
+                && e.x == ev.x
+                && e.z == ev.z
+                && ev.label.trim_end_matches('!') == e.label
+        })
+}
+
+pub fn completion(
+    media: Option<&ArmyMedia>,
+    world: &poz2_sim::SimWorld,
+    owner: u8,
+    ev: &poz2_sim::SimEvent,
+) -> Option<String> {
+    if ev.kind != poz2_sim::SimEventKind::BuildingComplete {
+        return None;
+    }
+    let names = &media?.building_names;
+    let b = world
+        .buildings
+        .iter()
+        .find(|b| b.owner == owner && b.team == ev.team && b.x == ev.x && b.z == ev.z)?;
+    let label = names.get(&format!("{:?}", b.kind))?;
+    Some(format!("{label} complete"))
+}
+
 fn safe(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128

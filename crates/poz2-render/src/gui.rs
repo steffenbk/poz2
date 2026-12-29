@@ -16204,6 +16204,11 @@ pub(crate) fn queue_item_icon_symbol(faction: Faction, item: &poz2_sim::Producti
     }
 }
 
+fn training_icon(icons: &UiIconBank, faction: Faction, item: &poz2_sim::ProductionItem) -> Option<Handle<Image>> {
+    item.retail_sbps.as_ref().and_then(|key| icons.get(&format!("media:{key}.icon")))
+        .or_else(|| icons.get(queue_item_icon_symbol(faction, item)))
+}
+
 /// Live display name of a queued entry.
 pub(crate) fn queue_item_name(
     world: &poz2_sim::SimWorld,
@@ -16212,6 +16217,9 @@ pub(crate) fn queue_item_name(
 ) -> String {
     if let Some(unit) = item.retail_sbps.as_deref().and_then(poz2_sim::roster_unit) {
         return unit.name.to_string();
+    }
+    if let Some(bp) = item.retail_sbps.as_ref().and_then(|id| world.stats.squad_blueprint(id)) {
+        return bp.display_name.clone();
     }
     match item.variant {
         Some(v) => v.display_name().to_string(),
@@ -20550,7 +20558,7 @@ pub fn sync_command_card_context(
         let pct = prog * 100.0;
         let name = queue_item_name(&sim.world, local_fac, front);
         if let Ok(mut img) = training.active_icon.get_single_mut()
-            && let Some(h) = icons.get(queue_item_icon_symbol(local_fac, front)) {
+            && let Some(h) = training_icon(&icons, local_fac, front) {
                 set_neq!(img.image, h);
             }
         if let Ok(mut fill) = training.active_fill.get_single_mut() {
@@ -20563,7 +20571,7 @@ pub fn sync_command_card_context(
     for (slot, mut img) in &mut dynamics.queue_icon {
         if let Some(h) = queue
             .get(slot.0)
-            .and_then(|item| icons.get(queue_item_icon_symbol(local_fac, item)))
+            .and_then(|item| training_icon(&icons, local_fac, item))
         {
             set_neq!(img.image, h);
         }
@@ -20587,7 +20595,7 @@ pub fn sync_command_card_context(
     }
     for (slot, mut img) in &mut training.global_icon {
         if let Some((_, _, _, item)) = global_entries.get(slot.0)
-            && let Some(h) = icons.get(queue_item_icon_symbol(local_fac, item)) {
+            && let Some(h) = training_icon(&icons, local_fac, item) {
                 set_neq!(img.image, h);
             }
     }
@@ -22511,6 +22519,7 @@ impl HudOverlayParams<'_, '_> {
 /// Shows the 4 most recent local-team battlefield events (`Point Captured`, `Infantry under Attack!`,
 /// `Vehicle under Attack!`, `Squad Ready`, `Veterancy Reached!`) and jumps camera on click.
 pub fn sync_battlefield_event_feed(
+    media: Option<Res<crate::mod_media::ArmyMedia>>,
     mut commands: Commands,
     sim: Res<SimResource>,
     container_q: Query<Entity, With<EventFeedContainer>>,
@@ -22538,6 +22547,7 @@ pub fn sync_battlefield_event_feed(
         .iter()
         .rev()
         .filter(|ev| ev.team == local_team && now_tick.saturating_sub(ev.tick) <= 144)
+        .filter(|ev| !media.as_ref().is_some_and(|m| !m.building_names.is_empty() && crate::mod_media::paired_ready(&sim.world, ev)))
         // A named "[!] <Squad> under attack!" cue already reports this fire (Milestone 31).
         .filter(|ev| {
             !(matches!(
@@ -22627,7 +22637,7 @@ pub fn sync_battlefield_event_feed(
                     }
                 }
                 r.spawn((
-                    Text::new(ev.label.clone()),
+                    Text::new(crate::mod_media::completion(media.as_deref(), &sim.world, sim.local_player_id, ev).unwrap_or_else(|| ev.label.clone())),
                     TextFont {
                         font_size: 11.5,
                         ..default()

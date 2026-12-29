@@ -1279,6 +1279,7 @@ pub(crate) fn stand_custom(
         let parent = usize::try_from(bone.parent).ok().and_then(|p| out.joints.get(p).copied());
         commands.entity(parent.unwrap_or(node)).add_child(joint);
     }
+    let mut retain = None;
     if let Some((rig, skin)) = custom.and_then(|rig| rig.skins.get(&art_kind).map(|s| (rig, s))) {
         let part = commands.spawn((
             Mesh3d(rig.mesh.clone()), MeshMaterial3d(rig.material.clone()),
@@ -1289,9 +1290,17 @@ pub(crate) fn stand_custom(
         )).id();
         commands.entity(node).add_child(part);
         out.parts.push(part);
-        return Some(out);
+        if !rig.uniform {
+            return Some(out);
+        }
+        // A uniform supplies the clothes and equipment. Keep the installed
+        // face and hands attached to the very same animated joints.
+        retain = Some(unit_lib.exposed_skin.get(&art_kind).map_or(&[][..], Vec::as_slice));
     }
-    for ((mesh, material), skin) in parts.iter().zip(skins) {
+    for (index, ((mesh, material), skin)) in parts.iter().zip(skins).enumerate() {
+        if retain.is_some_and(|indices| !indices.contains(&index)) {
+            continue;
+        }
         let mut part = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
         if let Some(skin) = skin {
             let joint = |bone: &Option<usize>| bone.map_or(node, |i| out.joints[i]);

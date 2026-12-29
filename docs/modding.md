@@ -268,13 +268,23 @@ Choose Hq, Barracks, SupportDepot, MotorPool or TankDepot. The presentation of a
 building can change without affecting its pathing, costs, production or destruction rules.
 
 For soldiers, supply a skinned GLB with vertex colours and original inverse bind matrices.
-The client binds named joints to locally installed motion at runtime. A crew blueprint
+The client binds named joints to locally installed motion at runtime.
+Give the GLB skin the name `POZ2_uniform` to retain the installed face and hand meshes.
+Use another skin name for a full-body replacement. A crew blueprint
 can have both a soldier rig and a deployed weapon. See the media skill below for limits.
 
 With the pack enabled, run `poz2-client --no-update --preview-army field_corps --team1-faction soviet`.
 For an automated 95-second movement and speech test, set `POZ2_CAPTURE_DIR` to a new folder
 outside the checkout for that process. It writes up to 19 local frames and exits.
 Leave that variable unset for interactive play. Keep game captures out of releases.
+
+For a full test, give that command `--exercise-army` and an empty capture directory.
+This runs a local accelerated skirmish at 6x. Both sides receive extra resources and 400
+population capacity. The test player uses build sites, technology prerequisites and the
+production queues. The camera tracks each new unit and building, then follows combat.
+The client logs deployed IDs, shots, hits and the result to stderr. Use a two-player
+map and compare those IDs with the roster. The exercise exits on victory or after
+30 simulated minutes or eight real minutes. A timeout is incomplete coverage.
 
 Only the renderer reads the media. Original HUD symbols and sounds can still appear
 for events and surfaces without a replacement. Restart the client after changing files.

@@ -6,6 +6,7 @@ struct Tour {
     dir: PathBuf,
     started: Option<f64>,
     next: u32,
+    warmup: usize,
 }
 
 pub fn tour(app: &mut App, dir: PathBuf) -> Result<()> {
@@ -21,6 +22,7 @@ pub fn tour(app: &mut App, dir: PathBuf) -> Result<()> {
         dir,
         started: None,
         next: 0,
+        warmup: 0,
     })
     .add_systems(
         PostUpdate,
@@ -44,6 +46,10 @@ fn frame(
     let Ok((mut cam, mut tf)) = camera.get_single_mut() else {
         return;
     };
+    tour.warmup += 1;
+    if tour.warmup < 40 {
+        return;
+    }
     let now = time.elapsed_secs_f64();
     let t = (now - *tour.started.get_or_insert(now)) as f32;
     if t >= 95.0 {

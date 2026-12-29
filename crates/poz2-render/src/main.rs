@@ -41,6 +41,7 @@ mod mod_manager;
 mod mod_media;
 mod mod_rig;
 mod mod_preview;
+mod mod_exercise;
 mod mute_badge;
 mod net_status;
 mod player_loadouts_tab;
@@ -342,6 +343,9 @@ struct Args {
     /// Play a local mod test with the named enabled army. POZ2_CAPTURE_DIR enables a camera tour.
     #[arg(long, conflicts_with_all = ["menu", "capture_suite", "fps_bench"])]
     preview_army: Option<String>,
+    /// Exercise production, construction and combat in a funded, accelerated local test.
+    #[arg(long, requires = "preview_army")]
+    exercise_army: bool,
     /// Path to your local Company of Heroes 2 installation (auto-detected from Steam if omitted)
     #[arg(long)]
     coh2_dir: Option<PathBuf>,
@@ -3558,7 +3562,10 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             .before(open_lobby_server_session),
     );
     // The main menu, a server session's place in the lobby and the way back into a running match.
-    if args.preview_army.is_some() && let Some(dir) = std::env::var_os("POZ2_CAPTURE_DIR") {
+    if args.exercise_army {
+        let dir = std::env::var_os("POZ2_CAPTURE_DIR").context("Set POZ2_CAPTURE_DIR for the army exercise")?;
+        mod_exercise::install(&mut app, dir.into())?;
+    } else if args.preview_army.is_some() && let Some(dir) = std::env::var_os("POZ2_CAPTURE_DIR") {
         mod_preview::tour(&mut app, dir.into())?;
     }
     app.add_plugins(main_menu::MainMenuPlugin { open: open_menu && !capture_mode });
@@ -7236,6 +7243,7 @@ fn sync_terrain_mode(
 }
 
 fn step_simulation(
+    mut exercise: Option<ResMut<mod_exercise::Exercise>>,
     time: Res<Time>,
     ctrl: Res<PlayerControlState>,
     lobby: Res<LobbyState>,
@@ -7460,6 +7468,9 @@ fn step_simulation(
         run_offline_ai_tick(&mut sim, ctrl.human_playing_team0);
         interp.capture(&sim.world);
         sim.world.step();
+        if let Some(test) = exercise.as_deref_mut() {
+            test.observe(&sim.world);
+        }
         steps += 1;
     }
 }
@@ -26532,6 +26543,7 @@ fn sync_weapon_rack_labels(
 
 /// Floating CoH2-style world-projected XP, Critical Hit, Engine Damage, & Armor Deflection tickers!
 fn sync_battle_tickers(
+    media: Option<Res<mod_media::ArmyMedia>>,
     mut commands: Commands,
     sim: Res<SimResource>,
     options: Option<Res<GameOptions>>,
@@ -26594,7 +26606,11 @@ fn sync_battle_tickers(
             BackgroundColor(Color::srgba(0.04, 0.05, 0.08, 0.72)),
             Visibility::Hidden,
             TickerUi { ticker_id: t.id },
-            Text::new(battle_ticker::plain_words(&t.text)),
+            Text::new(media.as_deref().filter(|m| !m.building_names.is_empty()).and_then(|m| {
+                let event = sim.world.events.iter().rev().find(|e| e.x == t.x && e.z == t.z
+                    && e.kind == poz2_sim::SimEventKind::BuildingComplete && e.label == battle_ticker::plain_words(&t.text))?;
+                mod_media::completion(Some(m), &sim.world, sim.local_player_id, event)
+            }).unwrap_or_else(|| battle_ticker::plain_words(&t.text).to_owned())),
             TextFont {
                 font_size: 12.5,
                 ..default()
