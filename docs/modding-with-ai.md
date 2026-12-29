@@ -2,12 +2,12 @@
 
 [Play Regio Esercito](regio-esercito.md) · [Mod format](modding.md) · [Author skill](../.agents/skills/poz2-mod-author/SKILL.md) · [Media skill](../.agents/skills/poz2-mod-media/SKILL.md)
 
-The skills teach a coding assistant how to edit local POZ2 files. They add no AI service to the game. You can run the same Python commands yourself. Start with **one** mod and a clean profile. These examples target the [Windows preview](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.2).
+The skills teach a coding assistant how to edit local POZ2 files. They add no AI service to the game. You can run the same Python commands yourself. Start with **one** mod and a clean profile. These examples target the [Windows preview](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.3).
 
 ## Set up a workspace
 
 1. Extract the Windows ZIP and install Python 3.11 or newer for authoring. Open PowerShell **in the folder containing poz2-client.exe**. Check `python --version`. The scripts use the standard library.
-2. For Codex, open that same folder as a project and start a new session. The ZIP includes both skills under `.agents/skills/`. Select them by name or type `$poz2-mod-author` and `$poz2-mod-media` in **chat**. If they are missing, check for an extra folder level and reopen the project. In a separate workspace extract the [skills ZIP](https://github.com/steffenbk/poz2/releases/download/regio-esercito-0.3.2/POZ2-Modding-Skills.zip) at the workspace root. Keep any existing edits and point the assistant to your checker.
+2. For Codex, open that same folder as a project and start a new session. The ZIP includes both skills under `.agents/skills/`. Select them by name or type `$poz2-mod-author` and `$poz2-mod-media` in **chat**. If they are missing, check for an extra folder level and reopen the project. In a separate workspace extract the [skills ZIP](https://github.com/steffenbk/poz2/releases/download/regio-esercito-0.3.3/POZ2-Modding-Skills.zip) at the workspace root. Keep any existing edits and point the assistant to your checker.
 3. For another assistant, give it the two linked SKILL.md files and the relevant parts of the mod reference. If it cannot run commands, ask for complete TOML files and run the checker yourself. Share your mod text and errors only. Keep installed game files and private recordings local.
 
 ### Prompts to paste into chat

@@ -7471,6 +7471,9 @@ impl SimWorld {
                     self.m26_apply_command(player_id, cmd);
                 }
                 SimCommand::UseCommanderAbility { ability, x, z } => {
+                    if self.excludes_legacy_dispatch(player_id, ability) {
+                        return;
+                    }
                     let (cp_req, mp_c, mun_c, fuel_c, recharge_secs, is_passive) = self
                         .stats
                         .commander_ability(ability)
@@ -9917,6 +9920,10 @@ impl SimWorld {
         player_id: PlayerId,
         row: &DoctrineAbility,
     ) -> Option<DoctrineTerms> {
+        // Both the HUD and the command gate consult these terms before spending.
+        if self.excludes_base_dispatch(player_id, row) {
+            return None;
+        }
         let spec = self.stats.doctrine_ability(row.rgd_path)?;
         let mut terms = DoctrineTerms {
             cp_required: spec.cp_required,
@@ -10058,6 +10065,9 @@ impl SimWorld {
 
     /// Run one doctrine ability for `player_id` at `(x, z)`. Costs are already paid.
     pub fn execute_doctrine(&mut self, player_id: PlayerId, row: &DoctrineAbility, x: f32, z: f32) {
+        if self.excludes_base_dispatch(player_id, row) {
+            return;
+        }
         let Some(team) = self.players.get(player_id as usize).map(|p| p.team) else {
             return;
         };

@@ -1,12 +1,12 @@
 # Regio Esercito for POZ2
 
-[Windows x64 download](https://github.com/steffenbk/poz2/releases/download/regio-esercito-0.3.2/Regio-Esercito-0.3.2-Windows-x64.zip) · [All downloads and checksums](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.2) · [Create a mod with AI](modding-with-ai.md) · [File reference](modding.md)
+[Windows x64 download](https://github.com/steffenbk/poz2/releases/download/regio-esercito-0.3.3/Regio-Esercito-0.3.3-Windows-x64.zip) · [All downloads and checksums](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.3) · [Create a mod with AI](modding-with-ai.md) · [File reference](modding.md)
 
 This community preview by steffenbk adds an Italian army to offline skirmish. It runs as a separate POZ2 client using the game files from your own installed copy of **Company of Heroes 2**. The Windows ZIP includes the client, a pre-enabled mod, a mod checker, two authoring skills and these guides. You can play without Rust, Python or an AI account.
 
 ## First match
 
-1. Download the **Windows x64 ZIP** from the link above. The GitHub source archives contain the engine code and require a build. If checking your download, compare the result of `Get-FileHash .\Regio-Esercito-0.3.2-Windows-x64.zip -Algorithm SHA256` in PowerShell with the matching row in `SHA256SUMS.txt`. This is an unsigned community build.
+1. Download the **Windows x64 ZIP** from the link above. The GitHub source archives contain the engine code and require a build. If checking your download, compare the result of `Get-FileHash .\Regio-Esercito-0.3.3-Windows-x64.zip -Algorithm SHA256` in PowerShell with the matching row in `SHA256SUMS.txt`. This is an unsigned community build.
 2. Choose **Extract All** into a new writable folder outside Steam. Keep the folder structure intact. Open **Play Regio Esercito.cmd**. This launcher points the game at the adjacent `profile` and `mods` folders and disables updates.
 3. In the lobby, open **Mods**. Confirm **Regio Esercito - Faction** is on. In an offline skirmish, open **your own army picker**, then click the mod button beneath the five regular armies until Regio Esercito is selected. Give the CPU a standard opposing army such as Soviets. Choose a two-player map and start.
 4. Select the Genieri, issue a move order, then place your first production building. Check that you hear Italian speech and see the custom uniform and Italian production cards. Select buildings and train units in Q/W/E/R order. Use the usual German tech progression to unlock vehicles and heavy guns.
@@ -17,9 +17,9 @@ This community preview by steffenbk adds an Italian army to offline skirmish. It
 
 | Download | When to use it |
 | --- | --- |
-| `Regio-Esercito-0.3.2-Windows-x64.zip` | Start here on Windows. Contains the full 17-entry army, all five buildings and presentation files. |
-| `regio-esercito-0.3.2.zip` | Already running the matching fork? Extract the pack under its mods directory. You should see `mods/regio-esercito/poz2-mod.toml` directly. |
-| `regio-esercito-compat-0.3.2.zip` | Stock POZ2 0.96.1. Choose Wehrmacht for a 15-entry balance conversion with stock visuals. Disable the separate faction pack. |
+| `Regio-Esercito-0.3.3-Windows-x64.zip` | Start here on Windows. Contains the full 17-entry army, all five buildings and presentation files. |
+| `regio-esercito-0.3.3.zip` | Already running the matching fork? Extract the pack under its mods directory. You should see `mods/regio-esercito/poz2-mod.toml` directly. |
+| `regio-esercito-compat-0.3.3.zip` | Stock POZ2 0.96.1. Choose Wehrmacht for a 15-entry balance conversion with stock visuals. Disable the separate faction pack. |
 | `POZ2-Modding-Skills.zip` | Install the authoring helpers in a different workspace. Bring a compatible checker. |
 | `custom-army.patch` | For engine developers working from the specific upstream base below. Already included in this fork. |
 
@@ -43,10 +43,10 @@ $env:COH2_DIR = Read-Host 'Paste the game installation directory'
 
 ## Build the same source
 
-The engine is distributed under the [repository license](../LICENSE). [Tagged source](https://github.com/steffenbk/poz2/tree/regio-esercito-0.3.2) and [upstream base](https://github.com/platoon-of-zeroes/poz2/commit/67304b138f138e567b9b706b6ff948df9dca7474) are available on GitHub. Follow the repository's [build prerequisites](../README.md), then run these commands from the tagged checkout. On Windows use a stable Rust MSVC toolchain and Visual Studio C++ build tools.
+The engine is distributed under the [repository license](../LICENSE). [Tagged source](https://github.com/steffenbk/poz2/tree/regio-esercito-0.3.3) and [upstream base](https://github.com/platoon-of-zeroes/poz2/commit/67304b138f138e567b9b706b6ff948df9dca7474) are available on GitHub. Follow the repository's [build prerequisites](../README.md), then run these commands from the tagged checkout. On Windows use a stable Rust MSVC toolchain and Visual Studio C++ build tools.
 
 ```powershell
-git clone --branch regio-esercito-0.3.2 --single-branch https://github.com/steffenbk/poz2.git
+git clone --branch regio-esercito-0.3.3 --single-branch https://github.com/steffenbk/poz2.git
 Set-Location poz2
 $env:POZ2_GITHUB_REPO = 'steffenbk/poz2'
 cargo build --locked --release -p poz2-render --bin poz2-client

@@ -227,7 +227,9 @@ The preview supports `base_faction = "german"` with a new starting squad and a n
 roster made entirely of new squad IDs. List at most four per building, in Q/W/E/R order.
 The starter replaces the usual first squad. Production uses the selected roster and
 charges normal training costs and population. The base army supplies the headquarters,
-tech, commanders and art. Custom commander definitions are metadata. The media manifest can replace intact HQ art.
+tech, support abilities and fallback art. A custom seat cannot call in the base army's
+squads through commanders or relief cards. Emergency recovery calls its custom starting
+engineers at their own manpower price. Custom commander definitions are metadata. The media manifest can replace intact HQ art.
 CPU and network seats still use built-in armies. Restart to change packs. Hot reload
 is disabled during a custom match and the roster selection is absent from replays.
 

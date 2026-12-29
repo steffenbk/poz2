@@ -153,7 +153,7 @@ pub(crate) fn building_from_code(code: &str) -> Option<BuildingKind> {
 
 impl ArmyStatsDb {
     /// Select a pack's roster before creating a skirmish. Only new blueprints can
-    /// enter this queue. Retail unlocks and call-ins keep their normal gates.
+    /// enter this queue. Base commander cards cannot dispatch extra squads.
     pub fn select_custom_faction(&mut self, player: PlayerId, id: &str) -> Result<(), String> {
         let def = self.custom_faction(id).ok_or_else(|| format!("Unknown faction {id}"))?;
         if def.roster.is_empty()
@@ -192,6 +192,42 @@ impl SimWorld {
         let base = self.players.get(player as usize)?.faction;
         self.stats.mods.custom_factions.iter()
             .find(|def| def.base_faction == base && def.seats.contains(&player))
+    }
+
+    /// A custom seat borrows the base tech tree, but only its own roster supplies troops.
+    /// Relief cards grant a replacement after losses instead of dispatching immediately.
+    pub(crate) fn excludes_base_dispatch(&self, player: PlayerId, row: &crate::DoctrineAbility) -> bool {
+        self.player_custom_faction(player).is_some()
+            && (matches!(row.effect(), crate::DoctrineEffect::CallIn { .. })
+                || matches!(row.key(), "relief_infantry" | "rapid_conscription"))
+    }
+
+    // Legacy commands bypass doctrine slots and also have dedicated Soviet handlers.
+    pub(crate) fn excludes_legacy_dispatch(
+        &self,
+        player: PlayerId,
+        ability: crate::CommanderAbilityKind,
+    ) -> bool {
+        use crate::CommanderAbilityKind as Kind;
+        use crate::protocol::AbilityResolution as Resolution;
+        self.player_custom_faction(player).is_some()
+            && match ability.resolution() {
+                Some(resolution) => matches!(
+                    resolution,
+                    Resolution::HeavyTank | Resolution::MediumVehicle
+                        | Resolution::EliteInfantry | Resolution::TeamWeapon
+                ),
+                None => matches!(
+                    ability,
+                    Kind::CallInGuards | Kind::HeavyMortarBarrage | Kind::CallInShocks
+                        | Kind::CallInKv8 | Kind::CallInKv1 | Kind::CallInT3485 | Kind::CallInIs2
+                ),
+            }
+    }
+
+    pub(crate) fn custom_engineer(&self, player: PlayerId) -> Option<UnitBlueprintStats> {
+        let id = &self.player_custom_faction(player)?.starting_engineer;
+        self.stats.squad_blueprint(id)
     }
 
     /// Field squad blueprint `squad`, a modded one included, for `player_id` at its

@@ -1,7 +1,9 @@
 # Platoon of Zeroes 2 (POZ2) — Open Beta
 
 > **Regio Esercito · Windows modding preview by steffenbk**
-> [Download the Windows client and army](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.2) · [First match and setup](docs/regio-esercito.md) · [Build a mod with AI](docs/modding-with-ai.md) · [Mod reference](docs/modding.md)
+> [Download the Windows client and army](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.3) · [First match and setup](docs/regio-esercito.md) · [Build a mod with AI](docs/modding-with-ai.md) · [Mod reference](docs/modding.md)
+>
+> [Maintainer handoff and integration test](docs/poz2-integration.md)
 >
 > This fork adds an offline custom army picker, textured infantry, buildings, vehicles and voice packs. Use the linked community release for this feature. The general POZ2 instructions follow below.
 
