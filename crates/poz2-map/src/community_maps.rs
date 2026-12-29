@@ -1137,7 +1137,13 @@ mod tests {
         let dir = |os, pairs: &[(&str, &str)]| resolve_user_maps_dir(os, &env(pairs));
         let unix = HostOs::Unix;
         assert_eq!(dir(unix, &[("home", "/h")]), Some("/h/.config/poz2/maps".into()));
-        assert_eq!(dir(unix, &[("home", "/h"), ("xdg", "/x")]), Some("/x/poz2/maps".into()));
+        // Path::is_absolute uses the host OS even when the fixture simulates Unix.
+        // On Windows a rooted path without a drive is still relative.
+        let xdg = std::env::temp_dir().join("xdg");
+        assert_eq!(
+            dir(unix, &[("home", "/h"), ("xdg", xdg.to_str().unwrap())]),
+            Some(xdg.join("poz2/maps")),
+        );
         assert_eq!(dir(unix, &[("home", "/h"), ("xdg", "rel")]), Some("/h/.config/poz2/maps".into()));
         assert_eq!(dir(unix, &[("home", "/h"), ("data", "/d")]), Some("/d/maps".into()));
         assert_eq!(dir(unix, &[("explicit", "/e"), ("data", "/d")]), Some("/e".into()));
