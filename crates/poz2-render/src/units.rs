@@ -5289,7 +5289,7 @@ impl UnitGpuTextures {
     }
 }
 
-fn unit_sampler() -> ImageSampler {
+pub(crate) fn unit_sampler() -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,

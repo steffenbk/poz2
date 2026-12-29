@@ -1,5 +1,10 @@
 # Platoon of Zeroes 2 (POZ2) — Open Beta
 
+> **Regio Esercito · Windows modding preview by steffenbk**
+> [Download the Windows client and army](https://github.com/steffenbk/poz2/releases/tag/regio-esercito-0.3.2) · [First match and setup](docs/regio-esercito.md) · [Build a mod with AI](docs/modding-with-ai.md) · [Mod reference](docs/modding.md)
+>
+> This fork adds an offline custom army picker, textured infantry, buildings, vehicles and voice packs. Use the linked community release for this feature. The general POZ2 instructions follow below.
+
 A from-scratch open-source engine reimplementation for *Company of Heroes 2*, like OpenMW,
 OpenXcom or ScummVM are for their games. It contains zero Relic source code and zero Relic
 assets, and it needs a copy of the game that you legally own. Not affiliated with or

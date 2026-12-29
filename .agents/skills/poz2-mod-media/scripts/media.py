@@ -48,14 +48,21 @@ def validate(path, ext, rig=False):
             require(len(primitives) == 1 and primitives[0].get("mode", 4) == 4, "one triangle primitive")
             prim = primitives[0]
             attrs = prim["attributes"]
-            require({"POSITION", "NORMAL", "COLOR_0", "JOINTS_0", "WEIGHTS_0"} <= attrs.keys(), "missing skin attributes")
+            require({"POSITION", "NORMAL", "JOINTS_0", "WEIGHTS_0"} <= attrs.keys(), "missing skin attributes")
             n = doc["accessors"][attrs["POSITION"]]["count"]
             indices = doc["accessors"][prim["indices"]]["count"]
             require(3 <= n <= 60000 and 3 <= indices <= 240000 and indices % 3 == 0, "skin mesh limits")
             require(all(doc["accessors"][i]["count"] == n for i in attrs.values()), "attribute counts differ")
-            return data
+            material = doc["materials"][prim["material"]] if "material" in prim else {}
+            base = material.get("pbrMetallicRoughness", {}).get("baseColorTexture")
+            require(len(doc.get("images", [])) == int(base is not None), "embed only a referenced base colour image")
+            if base is None:
+                require("COLOR_0" in attrs, "provide COLOR_0 or a base colour texture")
+                return data
+            require(base.get("texCoord", 0) == 0 and "TEXCOORD_0" in attrs, "base colour requires UV0")
+            require(doc["textures"][base["index"]]["source"] == 0, "use embedded image 0")
         require(len(doc["buffers"]) == len(doc["images"]) == 1 and "uri" not in doc["buffers"][0], "embed one buffer and texture")
-        require(len(doc["nodes"]) <= 128 and all("skin" not in n and not n.get("children") for n in doc["nodes"]), "use flat rigid nodes")
+        require(rig or len(doc["nodes"]) <= 128 and all("skin" not in n and not n.get("children") for n in doc["nodes"]), "use flat rigid nodes")
         image = doc["images"][0]
         require(image.get("mimeType") == "image/png" and "uri" not in image, "embed a PNG")
         view = doc["bufferViews"][image["bufferView"]]

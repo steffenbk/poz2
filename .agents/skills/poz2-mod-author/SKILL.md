@@ -5,7 +5,7 @@ description: Create, edit, validate and package native Platoon of Zeroes 2 (POZ2
 
 # Author a POZ2 mod
 
-Inspect the user's pack and intended client first. Preserve existing IDs, version conventions, hand edits and author credit. In a POZ2 checkout use `docs/modding.md`, `crates/poz2-vfs/src/mod_manifest.rs`, `crates/poz2-sim/src/mod_overrides.rs` and `scenario_script.rs` to check the installed schema. Prefer the executable paired with the client's version. A checkout can build it with `cargo build --locked --release -p poz2-cli`.
+Inspect the user's pack and intended client first. Preserve existing IDs, version conventions, hand edits and author credit. In a POZ2 checkout use `docs/modding.md`, `crates/poz2-vfs/src/mod_manifest.rs`, `crates/poz2-sim/src/mod_overrides.rs` and `scenario_script.rs` to check the installed schema. Prefer the executable paired with the client's version. The Windows modding preview includes `poz2-check.exe` for every mod-check command below. See `docs/modding-with-ai.md` for a complete walk-through. A checkout can build the full CLI with `cargo build --locked --release -p poz2-cli`.
 
 For new work run `python <skill>/scripts/pack.py new TYPE ID PARENT --name NAME --author AUTHOR --checker POZ2_EXE` with Python 3.11+. The helper creates a fresh folder and a working starting example. Replace the example changes with the requested design. For an existing pack edit its own files instead. Omit author if unknown.
 

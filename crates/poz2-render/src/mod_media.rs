@@ -138,7 +138,7 @@ fn png_image(bytes: &[u8], max: u32, ui: bool) -> Result<Image> {
         Ok(crate::ui_chrome::ui_texture(w, h, rgba, false))
     } else {
         use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-        Ok(Image::new(
+        let mut image = Image::new(
             Extent3d {
                 width: w,
                 height: h,
@@ -148,8 +148,28 @@ fn png_image(bytes: &[u8], max: u32, ui: bool) -> Result<Image> {
             rgba,
             TextureFormat::Rgba8UnormSrgb,
             default(),
-        ))
+        );
+        crate::props::attach_mip_chain(&mut image, crate::props::MipMode::Color);
+        image.sampler = crate::units::unit_sampler();
+        Ok(image)
     }
+}
+
+pub(crate) fn embedded_texture(source: gltf::image::Source<'_>, blob: &[u8]) -> Result<Image> {
+    let gltf::image::Source::View {
+        view,
+        mime_type: "image/png",
+    } = source
+    else {
+        anyhow::bail!("expected embedded PNG")
+    };
+    png_image(
+        blob.get(view.offset()..)
+            .and_then(|s| s.get(..view.length()))
+            .context("texture range")?,
+        2048,
+        false,
+    )
 }
 
 fn checked_audio(bytes: Vec<u8>) -> Result<AudioSource> {
@@ -188,20 +208,7 @@ fn model(
         glb.buffers().len() == 1 && glb.images().len() == 1 && glb.nodes().len() <= 128,
         "unsupported GLB layout"
     );
-    let gltf::image::Source::View {
-        view,
-        mime_type: "image/png",
-    } = glb.images().next().unwrap().source()
-    else {
-        anyhow::bail!("expected embedded PNG")
-    };
-    let texture = png_image(
-        blob.get(view.offset()..)
-            .and_then(|s| s.get(..view.length()))
-            .context("texture range")?,
-        2048,
-        false,
-    )?;
+    let texture = embedded_texture(glb.images().next().unwrap().source(), blob)?;
     let pivot = |name: &str| {
         glb.nodes()
             .find(|n| n.name() == Some(name))
@@ -457,6 +464,7 @@ fn load(
                 assets.library.as_deref(),
                 &mut assets.meshes,
                 &mut assets.materials,
+                &mut assets.images,
                 &mut assets.poses,
             ))
         }) {
@@ -550,6 +558,24 @@ mod tests {
             load(&path, &def.id, winter, &mut media, &mut assets).unwrap();
             assert_eq!(spec.models.len(), media.models.len());
             assert_eq!(spec.infantry.len(), media.infantry.len());
+            for (squad, file) in &spec.infantry {
+                let rig = &media.infantry[squad];
+                let mesh = assets.meshes.get(&rig.mesh).unwrap();
+                let material = assets.materials.get(&rig.material).unwrap();
+                let source = gltf::Gltf::open(path.join(file)).unwrap();
+                assert_eq!(
+                    source.images().len() == 1,
+                    material.base_color_texture.is_some()
+                );
+                if let Some(handle) = &material.base_color_texture {
+                    assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_UV_0));
+                    let desc = &assets.images.get(handle).unwrap().texture_descriptor;
+                    assert_eq!(
+                        desc.mip_level_count,
+                        desc.size.width.max(desc.size.height).ilog2() + 1
+                    );
+                }
+            }
             assert_eq!(spec.buildings.len(), media.buildings.len());
             assert_eq!(spec.building_names, media.building_names);
             for building in media.buildings.values() {

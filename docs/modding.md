@@ -1,5 +1,7 @@
 # Native Mods & Custom Factions
 
+[Windows setup](regio-esercito.md) · [AI skills and step-by-step examples](modding-with-ai.md)
+
 A native POZ2 mod is a folder with a manifest and a few TOML or JSON files. It can change
 squads, weapons and commander abilities, add new squads, and describe a whole new army, with
 no Rust, no `.sga` archive and no game script.
@@ -225,7 +227,7 @@ The preview supports `base_faction = "german"` with a new starting squad and a n
 roster made entirely of new squad IDs. List at most four per building, in Q/W/E/R order.
 The starter replaces the usual first squad. Production uses the selected roster and
 charges normal training costs and population. The base army supplies the headquarters,
-tech, commanders and art. Custom commander definitions and custom HQ art are metadata.
+tech, commanders and art. Custom commander definitions are metadata. The media manifest can replace intact HQ art.
 CPU and network seats still use built-in armies. Restart to change packs. Hot reload
 is disabled during a custom match and the roster selection is absent from replays.
 
@@ -267,7 +269,10 @@ Buildings use the same flat format. Keep the origin on the ground, centred on th
 Choose Hq, Barracks, SupportDepot, MotorPool or TankDepot. The presentation of an intact
 building can change without affecting its pathing, costs, production or destruction rules.
 
-For soldiers, supply a skinned GLB with vertex colours and original inverse bind matrices.
+For soldiers, supply a skinned GLB with original inverse bind matrices and either vertex
+colours or an embedded base colour PNG. Textured rigs require TEXCOORD_0 and one
+material baseColorTexture referencing that PNG. Vertex colours multiply the texture.
+Use white where no tint is desired. The client filters colour mipmaps at distant zoom.
 The client binds named joints to locally installed motion at runtime.
 Give the GLB skin the name `POZ2_uniform` to retain the installed face and hand meshes.
 Use another skin name for a full-body replacement. A crew blueprint
