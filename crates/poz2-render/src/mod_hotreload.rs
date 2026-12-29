@@ -143,6 +143,9 @@ fn hot_reload(
     base: impl FnOnce() -> ArmyStatsDb,
 ) -> Result<String, String> {
     let kept = |why: String| format!("Mods not reloaded, the match keeps its stats. {why}");
+    if world.players.iter().enumerate().any(|(pid, _)| world.player_custom_faction(pid as u8).is_some()) {
+        return Err(kept("Restart the skirmish to change a custom army.".into()));
+    }
     let registry = reread_tuning(&lobby.mod_registry).map_err(kept)?;
     let mut stats = base();
     stats.apply_tuning_patch(&registry.merged_tuning_patch());

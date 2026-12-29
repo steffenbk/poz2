@@ -495,6 +495,52 @@ commanders = [{ id = "c", display_name = "C", abilities = ["SectorArtillery"] }]
 "#;
 
 #[test]
+fn custom_training_is_seat_scoped_and_refundable() {
+    let mut db = ArmyStatsDb::defaults();
+    let data = r#"
+[squads.local_crew_mp]
+base = "pioneer_squad_mp"
+cost_mp = "+10%"
+[squads.local_line_mp]
+base = "grenadier_squad_mp"
+[factions.local_army]
+display_name = "Local army"
+side = "axis"
+base_faction = "german"
+starting_engineer = "local_crew_mp"
+roster = [
+    { squad = "local_crew_mp", building = "hq" },
+    { squad = "local_line_mp", building = "barracks" },
+]
+"#;
+    db.apply_mod_pack(&pack_of("test", ModPackKind::Faction, &[("a.toml", data)])).unwrap();
+    assert!(db.select_custom_faction(0, "unknown").is_err());
+    db.select_custom_faction(0, "local_army").unwrap();
+    let setup = MatchSetup {
+        seed: 1,
+        players: vec![(0, Faction::Wehrmacht), (1, Faction::Wehrmacht)],
+    };
+    let mut w = SimWorld::from_map_with_setup(gameplay_tests::test_map(false), db, &setup);
+    let crew_count = |w: &SimWorld| w.squads.values().filter(|q| q.retail_squad == "local_crew_mp").count();
+    assert_eq!(crew_count(&w), 1);
+    let order = |sbps: &str| SimCommand::ProduceRetail { sbps: sbps.into() };
+    w.apply_commands(1, &[order("local_crew_mp")]);
+    w.apply_commands(0, &[order("pioneer_squad_mp"), order("local_line_mp")]);
+    assert!(w.buildings.iter().all(|b| b.production_queue.is_empty()));
+    let price = w.stats.squad_blueprint("local_crew_mp").unwrap().cost_mp;
+    w.players[0].resources.manpower = price;
+    w.apply_commands(0, &[order("local_crew_mp")]);
+    let hq = w.buildings.iter().find(|b| !b.production_queue.is_empty()).unwrap().id;
+    assert!(close(w.players[0].resources.manpower, 0.0));
+    w.apply_commands(0, &[SimCommand::CancelProduction { building_id: hq, queue_index: 0 }]);
+    assert!(close(w.players[0].resources.manpower, price));
+    w.apply_commands(0, &[order("local_crew_mp")]);
+    w.buildings.iter_mut().find(|b| b.id == hq).unwrap().production_queue[0].remaining_secs = 0.0;
+    w.step_production_queues();
+    assert_eq!(crew_count(&w), 2);
+}
+
+#[test]
 fn custom_factions_resolve_their_ids_and_leave_the_five_armies_alone() {
     let mut db = ArmyStatsDb::defaults();
     let pack = pack_of("test", ModPackKind::Faction, &[("a.toml", FACTION)]);

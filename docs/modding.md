@@ -4,13 +4,10 @@ A native POZ2 mod is a folder with a manifest and a few TOML or JSON files. It c
 squads, weapons and commander abilities, add new squads, and describe a whole new army, with
 no Rust, no `.sga` archive and no game script.
 
-You turn mods on in the game's own mod manager, for skirmishes and LAN matches. Three things
-do not work yet:
+Turn mods on in the game's own mod manager for skirmishes and LAN matches.
 
-- **New squads and custom factions cannot be picked in a match.** The engine knows them, but
-  no building trains a new squad and the lobby lists only the five built-in armies (see
-  [Custom factions](#4-custom-factions)). Changes to existing squads, weapons and abilities
-  work everywhere.
+- **Custom armies are an offline skirmish preview.** Open your own army picker to choose a
+  supported [custom faction](#4-custom-factions). LAN uses the five built-in army slots.
 - **Dedicated-server and online sessions are always vanilla.** They cannot compare mods
   between players yet, so your mods stay out of those matches.
 - **A replay does not record its mods.** Turn on the same mods, in the same order, before you
@@ -220,8 +217,74 @@ The engine keeps its five built-in armies. A custom faction names one of them as
 `base_faction`, which lends it a tech tree, buildings, art and AI, and brings its own roster,
 engineers and commanders.
 
-Today a pack **registers** this description. The match can read it and field its squads, but
-production buildings, the HUD, the lobby and the AI do not use it yet.
+In an offline skirmish, enable the pack and open your own army picker. Choose the mod
+button under the five built-in armies. If several packs qualify, reopen the picker to
+cycle through them. Choosing a built-in army clears the selection.
+
+The preview supports `base_faction = "german"` with a new starting squad and a nonempty
+roster made entirely of new squad IDs. List at most four per building, in Q/W/E/R order.
+The starter replaces the usual first squad. Production uses the selected roster and
+charges normal training costs and population. The base army supplies the headquarters,
+tech, commanders and art. Custom commander definitions and custom HQ art are metadata.
+CPU and network seats still use built-in armies. Restart to change packs. Hot reload
+is disabled during a custom match and the roster selection is absent from replays.
+
+For a local card and picker test, set `POZ2_TEST_ARMY_DIR` to the unpacked pack directory
+containing its manifest and run `cargo test -p poz2-render --bin poz2-client custom_army`.
+
+### Offline artwork and speech
+
+The custom army preview reads optional `media/FACTION_ID.json` from active packs during
+skirmish setup. Put its referenced files in the same directory. A pack can supply only
+the artwork or speech it needs. Missing assets fall back to the base presentation.
+Use your original source exports. Keep inherited game content on the player's machine.
+
+For a pack defining a faction called `field_corps` with starter `field_crew_mp`, a small
+`media/field_corps.json` could look like this.
+
+```json
+{
+  "format": 1,
+  "icons": {
+    "crest": "emblem.png",
+    "field_crew_mp.icon": "engineers.png",
+    "field_crew_mp.portrait": "portrait.png",
+    "field_crew_mp.portrait.winter": "winter.png"
+  },
+  "infantry": {"field_crew_mp": "engineers.glb"},
+  "buildings": {"Hq": "camp.glb"},
+  "building_names": {"Hq": "Camp"},
+  "voices": {
+    "field_crew_mp": {"select": ["ready.ogg"], "move": ["moving.ogg"]},
+    "army": {"built": ["finished.ogg"]}
+  }
+}
+```
+
+Rigid vehicles and deployed crew weapons use the `models` table, keyed by the same
+blueprint IDs. Supply flat GLB 2 files with one embedded PNG and indexed triangles.
+Buildings use the same flat format. Keep the origin on the ground, centred on the footprint.
+Choose Hq, Barracks, SupportDepot, MotorPool or TankDepot. The presentation of an intact
+building can change without affecting its pathing, costs, production or destruction rules.
+
+For soldiers, supply a skinned GLB with vertex colours and original inverse bind matrices.
+The client binds named joints to locally installed motion at runtime. A crew blueprint
+can have both a soldier rig and a deployed weapon. See the media skill below for limits.
+
+With the pack enabled, run `poz2-client --no-update --preview-army field_corps --team1-faction soviet`.
+For an automated 95-second movement and speech test, set `POZ2_CAPTURE_DIR` to a new folder
+outside the checkout for that process. It writes up to 19 local frames and exits.
+Leave that variable unset for interactive play. Keep game captures out of releases.
+
+Only the renderer reads the media. Original HUD symbols and sounds can still appear
+for events and surfaces without a replacement. Restart the client after changing files.
+The gameplay hash and CLI checker omit media. Use the render tests described above
+and compare the complete archive when distributing a preview.
+
+The [pack author skill](../.agents/skills/poz2-mod-author/SKILL.md) includes eight
+starter templates. The [media skill](../.agents/skills/poz2-mod-media/SKILL.md) lists
+the supported cues, image keys, model layout and size limits. Both helpers run with
+Python 3.11 or newer and can be used without an AI assistant.
 
 For engine contributors, the hooks are:
 

@@ -38,6 +38,9 @@ mod map_vetoes;
 mod menu_themes;
 mod mod_hotreload;
 mod mod_manager;
+mod mod_media;
+mod mod_rig;
+mod mod_preview;
 mod mute_badge;
 mod net_status;
 mod player_loadouts_tab;
@@ -336,6 +339,9 @@ use units::{pickup_art_for_upgrade, PreloadedUnitArt, UnitArtKind, UnitRenderLib
     about = "Platoon of Zeroes 2 (POZ2): 3D client, map viewer and live no-cheat AI skirmish, compatible with your own Company of Heroes 2 copy"
 )]
 struct Args {
+    /// Play a local mod test with the named enabled army. POZ2_CAPTURE_DIR enables a camera tour.
+    #[arg(long, conflicts_with_all = ["menu", "capture_suite", "fps_bench"])]
+    preview_army: Option<String>,
     /// Path to your local Company of Heroes 2 installation (auto-detected from Steam if omitted)
     #[arg(long)]
     coh2_dir: Option<PathBuf>,
@@ -3011,7 +3017,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     // M75 (BUG-419): open in a safe startup Display Mode (captures stay windowed).
     // Exclusive Fullscreen is applied by `display_mode::apply_display_mode` once Bevy has discovered
     // monitors, preventing Bevy 0.15's `Unable to get monitor.` panic on window creation.
-    let window_mode = if capture_mode || args.fps_bench.is_some() {
+    let window_mode = if args.preview_army.is_some() || capture_mode || args.fps_bench.is_some() {
         bevy::window::WindowMode::Windowed
     } else {
         GameOptions::load_or_default().display_mode.startup_window_mode()
@@ -3029,7 +3035,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
         }
         None => None,
     };
-    let open_menu = startup::should_open_menu(
+    let open_menu = args.preview_army.is_none() && startup::should_open_menu(
         args.menu,
         friend_cfg.as_ref().and_then(|cfg| cfg.open_menu),
         started_without_args,
@@ -3066,11 +3072,18 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     army_stats.apply_tuning_patch(&mod_tuning);
     lobby_state.set_stats_hash(known_stats_hash(&army_stats), mounted_mod_ids.clone());
     lobby_state.native_mods = mod_manager::ModManager::start(&mut army_stats, capture_mode || args.fps_bench.is_some());
+    if let Some(id) = &args.preview_army {
+        army_stats.select_custom_faction(0, id).map_err(anyhow::Error::msg)?;
+        let base = army_stats.custom_faction(id).unwrap().base_faction;
+        for (_, faction) in match_players.iter_mut().filter(|(team, _)| *team == 0) {
+            *faction = base;
+        }
+    }
     slog!(
         "Match Setup: {}v{} | Team 0: {} vs Team 1: {}",
         num_players / 2,
         num_players / 2,
-        team0_fac.display_name(),
+        match_players[0].1.display_name(),
         team1_fac.display_name(),
     );
     let setup = MatchSetup {
@@ -3100,7 +3113,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     world.set_computer_players(1..world.players.len() as u8);
     // The command-line match is taped too; capture and FPS bench runs are not.
     let mut replay_recorder = ReplayRecorder::default();
-    if !capture_mode && args.fps_bench.is_none() {
+    if !capture_mode && args.fps_bench.is_none() && args.preview_army.is_none() {
         replay_recorder.arm(
             initial_map_path.clone(),
             world.map_name.clone(),
@@ -3171,7 +3184,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                         poz2_version::PRODUCT_NAME,
                         poz2_version::POZ2_VERSION,
                         world.map_name,
-                        team0_fac.display_name(),
+                        world.player_custom_faction(0).map_or(team0_fac.display_name(), |d| d.display_name.as_str()),
                         team1_fac.display_name()
                     ),
                     resolution,
@@ -3231,6 +3244,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
     .add_plugins((spatial_audio::SpatialAudioPlugin, battle_fx::BattleFxPlugin))
     .add_plugins(weather_atmosphere::WeatherAtmospherePlugin)
     .init_resource::<TerrainCraterDeform>()
+    .init_resource::<mod_media::ArmyMedia>()
     .insert_resource(DirectionalLightShadowMap { size: 2048 })
     .add_plugins(graphics_presets::GraphicsPresetsPlugin { limit_frames: !capture_mode && args.fps_bench.is_none() })
     .insert_resource(ClearColor(Color::srgb(0.24, 0.28, 0.34)))
@@ -3337,7 +3351,7 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
                 (sync_responsive_ui_scale, sync_minimap_size),
                 handle_lobby_ui_and_network,
                 menu_scene::return_to_menu,
-                sync_lobby_launch_and_chat,
+                (sync_lobby_launch_and_chat, mod_media::sync).chain(),
                 menu_scene::sync_menu_scene,
                 handle_sim_controls,
                 handle_command_gui_clicks,
@@ -3544,6 +3558,9 @@ fn run_client(args: Args, started_without_args: bool) -> Result<()> {
             .before(open_lobby_server_session),
     );
     // The main menu, a server session's place in the lobby and the way back into a running match.
+    if args.preview_army.is_some() && let Some(dir) = std::env::var_os("POZ2_CAPTURE_DIR") {
+        mod_preview::tour(&mut app, dir.into())?;
+    }
     app.add_plugins(main_menu::MainMenuPlugin { open: open_menu && !capture_mode });
     // Automatch vetoes that last, community maps in the lobby, and the asset packer's window.
     app.add_plugins((
@@ -6885,6 +6902,18 @@ fn sync_lobby_launch_and_chat(
     {
         active.0 = rules.clone();
     }
+    // Bind only after removing empty seats. Lobby ids are one-based and may have gaps.
+    if !networked && watching.is_none()
+        && let Some((id, _)) = &lobby.custom_pick
+        && let Some(pid) = mapped_local_pid
+        && setup.players.get(pid as usize).is_some_and(|(_, army)| *army == Faction::Wehrmacht)
+        && let Err(why) = stats.select_custom_faction(pid, id)
+    {
+        lobby.status_text = format!("Match not started. {why}");
+        lobby.loading_visible = false;
+        lobby.open = true;
+        return;
+    }
     let mut world = SimWorld::from_map_with_rules(new_map, stats, &setup, &rules);
     world.enrich_world_buildings_from_vfs(&vfs_res.vfs);
     // CPU seats never vote on a surrender; every peer derives the same set from the lobby.
@@ -7847,6 +7876,7 @@ pub(crate) fn commissar_slot_kind(retail_squad: &str, slot: usize) -> UnitArtKin
 /// Conscript is gone and a reinforcement fills it. Only squads that have held a merged
 /// soldier are checked; a soldier playing his death fall keeps his body until it ends.
 fn sync_merged_conscript_models(
+    media: Option<Res<mod_media::ArmyMedia>>,
     mut commands: Commands,
     sim: Res<SimResource>,
     unit_lib: Option<Res<UnitRenderLibrary>>,
@@ -7886,7 +7916,9 @@ fn sync_merged_conscript_models(
             continue;
         }
         commands.entity(member).despawn_descendants();
-        spawn_skinned_soldier_parts(&mut commands, member, sq.id, root.slot_index, want, &unit_lib);
+        let custom = (want == own).then(|| media.as_ref()?.infantry.get(&sq.retail_squad)).flatten();
+        anim::spawn_rigged_soldier(&mut commands, member, sq.id, root.slot_index, want, &unit_lib,
+            custom.map(AsRef::as_ref));
     }
 }
 
@@ -8087,10 +8119,11 @@ fn sync_squad_visuals(
     anim_bank: Res<SoldierAnimBank>,
     mut walk: Local<SoldierWalkState>,
     mut recrew: Local<RecrewWalkState>,
-    (fog, craters, mut drawn): (
+    (fog, craters, mut drawn, media): (
         Option<Res<FogShroudState>>,
         Option<Res<TerrainCraterDeform>>,
         Option<ResMut<DrawnSoldierSpots>>,
+        Option<Res<mod_media::ArmyMedia>>,
     ),
     interp: Res<SimPoseInterpolation>,
     mut existing: Query<
@@ -8813,7 +8846,9 @@ fn sync_squad_visuals(
                 Faction::Wehrmacht
             });
         let art_kind = UnitArtKind::for_squad_unit(sq_faction.code(), sq);
-        let parts_opt = unit_lib.parts.get(&art_kind);
+        let custom = media.as_ref().and_then(|m| m.models.get(&sq.retail_squad));
+        let vehicle = custom.filter(|_| sq.role.is_vehicle());
+        let parts_opt = vehicle.map(|m| &m.parts).or_else(|| unit_lib.parts.get(&art_kind));
 
         let mut root_tf = Transform::from_xyz(sx, y, sz);
         if let Some((_, _, yaw)) = ride {
@@ -8835,7 +8870,7 @@ fn sync_squad_visuals(
             .id();
 
         if let Some(parts) = parts_opt {
-            let roles = unit_lib.part_roles.get(&art_kind);
+            let roles = vehicle.map(|m| &m.roles).or_else(|| unit_lib.part_roles.get(&art_kind));
             let max_slots = if sq.role.is_vehicle() {
                 1
             } else {
@@ -8893,7 +8928,7 @@ fn sync_squad_visuals(
                     let mut member_node = member_node;
                     let visual_now = units::render_visual_states(sq);
                     let toggle_ctx = units::ToggleCtx::for_squad(sq, &visual_now);
-                    if let Some(stock_parts) = unit_lib.stock_parts.get(&art_kind) {
+                    if vehicle.is_none() && let Some(stock_parts) = unit_lib.stock_parts.get(&art_kind) {
                         let stock_node = commands
                             .spawn((
                                 Transform::IDENTITY,
@@ -8951,7 +8986,7 @@ fn sync_squad_visuals(
                         turret_ent = Some(t_node);
                         barrel_ent = Some(b_node);
                     }
-                    let part_meta = unit_lib.part_meta.get(&art_kind);
+                    let part_meta = unit_lib.part_meta.get(&art_kind).filter(|_| vehicle.is_none());
                     for (idx, (mesh_h, mat_h)) in parts.iter().enumerate() {
                         let kind = roles
                             .and_then(|rs| rs.get(idx))
@@ -8971,7 +9006,8 @@ fn sync_squad_visuals(
                             Some(&toggle_ctx),
                         );
                     }
-                } else if !spawn_retail_soldier_body(&mut commands, &shared, &unit_lib, member_node, sq, mi, art_kind) {
+                } else if !spawn_retail_soldier_body(&mut commands, &shared, &unit_lib, member_node, sq, mi, art_kind,
+                    media.as_ref().and_then(|m| m.infantry.get(&sq.retail_squad)).map(AsRef::as_ref)) {
                     if unit_lib.skin_palettes.contains_key(&art_kind) {
                         let mat_h = if sq.team == 0 {
                             shared.mat_blue.clone()
@@ -9000,13 +9036,14 @@ fn sync_squad_visuals(
             // Attach the real CoH2 3D crew weapon model for all 5 factions!
             // A recrewed gun keeps the faction that built it. British Tommies on a
             // Wehrmacht MG42 still show the MG42, not a Vickers.
+            let gun = custom.filter(|_| !sq.role.is_vehicle());
             if let Some(gun_kind) = UnitArtKind::crew_weapon_for_retail_squad(
                 sq.origin_faction.code(),
                 sq.role,
-                &sq.retail_squad,
+                sim.world.stats.mods.added_squads.get(&sq.retail_squad).unwrap_or(&sq.retail_squad),
                 sq.weapon.is_mortar,
             )
-                && let Some(gun_parts) = unit_lib.parts.get(&gun_kind) {
+                && let Some(gun_parts) = gun.map(|m| &m.parts).or_else(|| unit_lib.parts.get(&gun_kind)) {
                     let gz = if sq.role == SquadRole::AtGun {
                         1.35
                     } else if sq.weapon.is_mortar {
@@ -9018,7 +9055,7 @@ fn sync_squad_visuals(
                     } else {
                         1.1
                     };
-                    let gscale = crew_gun_scale(sq, gun_kind);
+                    let gscale = if gun.is_some() { 1.0 } else { crew_gun_scale(sq, gun_kind) };
                     let gun_node = commands
                         .spawn((
                             Transform::from_xyz(0.0, 0.0, gz).with_scale(Vec3::splat(gscale)),
@@ -9028,7 +9065,7 @@ fn sync_squad_visuals(
                         ))
                         .id();
                     // BUG-117: a towed gun's wheel parts pivot on their hubs and roll.
-                    let gun_meta = unit_lib.part_meta.get(&gun_kind);
+                    let gun_meta = unit_lib.part_meta.get(&gun_kind).filter(|_| gun.is_none());
                     // M68 BUG-260: an AT gun's barrel and shield traverse on their own
                     // joint, and the whole gun tips on its axle to lift the trails.
                     let rig = (sq.role == SquadRole::AtGun)
@@ -9080,6 +9117,7 @@ fn sync_squad_visuals(
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_buildings_and_destruction(
+    media: Option<Res<mod_media::ArmyMedia>>,
     mut commands: Commands,
     time: Res<Time>,
     sim: Res<SimResource>,
@@ -9289,9 +9327,17 @@ fn sync_buildings_and_destruction(
                 Faction::Wehrmacht
             });
         let art_kind = building_art_kind(b, b_faction, &unit_lib);
-        let dressed = Dressed::new(&unit_lib, known, art_kind, StandsFor::Building(b.id), Vec3::ZERO);
+        let custom = (b.owner == sim.local_player_id).then(|| media.as_ref()?.buildings.get(&format!("{:?}", b.kind))).flatten();
+        let dressed = Dressed::new(&unit_lib, known, art_kind, StandsFor::Building(b.id), Vec3::ZERO)
+            .filter(|_| custom.is_none());
         let rise = building_rise(&sim.world, b, dressed.as_ref());
-        let seat = structure_seat(&sim.world, &unit_lib, art_kind, building_draw_pose(&sim.world, b));
+        let pose = building_draw_pose(&sim.world, b);
+        let seat = if custom.is_some() {
+            let (x,z,yaw) = pose;
+            Transform::from_xyz(x, sim.world.height_at(x,z), z).with_rotation(Quat::from_rotation_y(yaw))
+        } else {
+            structure_seat(&sim.world, &unit_lib, art_kind, pose)
+        };
         let root = commands
             .spawn((
                 seat.with_scale(Vec3::new(1.0, rise, 1.0)),
@@ -9299,7 +9345,11 @@ fn sync_buildings_and_destruction(
                 BuildingVisual { building_id: b.id },
             ))
             .id();
-        if let Some(dressed) = dressed {
+        if let Some(model) = custom {
+            for (mesh, mat) in &model.parts {
+                spawn_vehicle_part(&mut commands, root, (mesh, mat), None, 0, None);
+            }
+        } else if let Some(dressed) = dressed {
             dressed.draw(&mut commands, &unit_lib, root);
         } else {
             let mat = if b.team == 0 {
@@ -24206,6 +24256,7 @@ pub(crate) const MEDIC_KIT_PIECES: [([f32; 3], [f32; 3], bool); 5] = [
 /// Spawns slot `mi`'s retail skinned body under `member_node`; false when it has no retail
 /// model and the caller draws the primitive body. BUG-076: a retail skinned medic already
 /// wears its own kit, so the primitive bag is only for a body drawn without its model.
+#[allow(clippy::too_many_arguments)]
 fn spawn_retail_soldier_body(
     commands: &mut Commands,
     shared: &SharedAssets,
@@ -24214,9 +24265,10 @@ fn spawn_retail_soldier_body(
     sq: &poz2_sim::Squad,
     mi: usize,
     art_kind: UnitArtKind,
+    custom: Option<&mod_rig::Infantry>,
 ) -> bool {
-    let skinned =
-        spawn_skinned_soldier_parts(commands, member_node, sq.id, mi, member_art_kind(sq, mi, art_kind), unit_lib);
+    let skinned = anim::spawn_rigged_soldier(commands, member_node, sq.id, mi,
+        member_art_kind(sq, mi, art_kind), unit_lib, custom);
     if art_kind.is_medic() && !skinned {
         spawn_medic_kit(commands, shared, member_node);
     }
@@ -26707,6 +26759,8 @@ fn update_hud(
         .get(sim.local_player_id as usize)
         .map(|p| p.faction.display_name())
         .unwrap_or("Allies");
+    let local_fac_name = sim.world.player_custom_faction(sim.local_player_id)
+        .map_or(local_fac_name, |a| a.display_name.as_str());
     let t0_name = sim.world.players[0].faction.display_name();
     let t1_name = sim
         .world

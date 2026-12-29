@@ -9,6 +9,35 @@ use poz2_sim::{BuildingTech, DoctrineAbility, SimWorld};
 use std::collections::{BTreeMap, BTreeSet};
 
 const GOLIATH: &str = "goliath_mp";
+
+/// Point POZ2_TEST_ARMY_DIR at one unpacked faction to exercise its actual HUD.
+#[test]
+fn custom_army_training_cards() {
+    let Some(dir) = std::env::var_os("POZ2_TEST_ARMY_DIR") else { return };
+    let pack = poz2_vfs::NativeModPack::load(std::path::Path::new(&dir)).unwrap();
+    let mut w = world(Faction::Wehrmacht);
+    w.stats.apply_mod_pack(&pack).unwrap();
+    let def = w.stats.mods.custom_factions.iter().next().unwrap().clone();
+    w.stats.select_custom_faction(0, &def.id).unwrap();
+    let mut seen = BTreeSet::new();
+    for kind in KINDS {
+        let building = stand(&mut w, kind);
+        let clashes = key_clashes(&w, building);
+        assert!(clashes.is_empty(), "{kind:?}: {clashes:?}");
+        for (action, price, key) in hud_tiles(&w, building_selected(building)) {
+            assert!(!matches!(action, GuiAction::ProduceRetail(_) | GuiAction::Produce(_)));
+            if let GuiAction::ProduceCustom(index) = action {
+                assert_eq!(def.roster[index].building, kind);
+                assert!(seen.insert(index));
+                assert!(key.is_some() && !price.is_empty());
+                let ctrl = building_selected(building);
+                let (title, _) = build_better_info_tooltip(&w, 0, &ctrl, action).unwrap();
+                assert_eq!(title, custom_training(&w, 0, index).unwrap().display_name);
+            }
+        }
+    }
+    assert_eq!(seen.len(), def.roster.len());
+}
 const KINDS: [BuildingKind; 5] = [
     BuildingKind::Hq,
     BuildingKind::Barracks,

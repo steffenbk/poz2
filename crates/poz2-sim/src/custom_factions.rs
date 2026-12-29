@@ -9,7 +9,7 @@
 //! A registry entry only holds ids that resolved when the pack was applied
 //! ([`crate::ArmyStatsDb::apply_mod_packs`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +86,10 @@ pub struct CustomFactionDef {
     /// Squad blueprint of the engineers the player starts with.
     pub starting_engineer: String,
     pub roster: Vec<CustomRosterEntry>,
+    /// Compacted simulation seats. Keep this within each custom entry so the
+    /// snapshot layout of a match without custom factions remains unchanged.
+    #[serde(default)]
+    pub(crate) seats: BTreeSet<PlayerId>,
     /// Empty when the faction uses its base faction's commanders.
     pub commanders: Vec<CustomCommanderDef>,
 }
@@ -148,6 +152,26 @@ pub(crate) fn building_from_code(code: &str) -> Option<BuildingKind> {
 }
 
 impl ArmyStatsDb {
+    /// Select a pack's roster before creating a skirmish. Only new blueprints can
+    /// enter this queue. Retail unlocks and call-ins keep their normal gates.
+    pub fn select_custom_faction(&mut self, player: PlayerId, id: &str) -> Result<(), String> {
+        let def = self.custom_faction(id).ok_or_else(|| format!("Unknown faction {id}"))?;
+        if def.roster.is_empty()
+            || !self.mods.added_squads.contains_key(&def.starting_engineer)
+            || def.roster.iter().any(|e| !self.mods.added_squads.contains_key(&e.squad))
+        {
+            return Err(format!("{id} needs a custom starter and training roster"));
+        }
+        for army in self.mods.custom_factions.factions.values_mut() {
+            if army.id == id {
+                army.seats.insert(player);
+            } else {
+                army.seats.remove(&player);
+            }
+        }
+        Ok(())
+    }
+
     pub fn custom_faction(&self, id: &str) -> Option<&CustomFactionDef> {
         self.mods.custom_factions.get(id)
     }
@@ -164,6 +188,12 @@ impl ArmyStatsDb {
 }
 
 impl SimWorld {
+    pub fn player_custom_faction(&self, player: PlayerId) -> Option<&CustomFactionDef> {
+        let base = self.players.get(player as usize)?.faction;
+        self.stats.mods.custom_factions.iter()
+            .find(|def| def.base_faction == base && def.seats.contains(&player))
+    }
+
     /// Field squad blueprint `squad`, a modded one included, for `player_id` at its
     /// headquarters: free of charge, but within the population cap. For match set-up and
     /// tools. It changes the world directly, so in a lockstep match every peer must call it

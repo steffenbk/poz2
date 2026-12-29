@@ -1421,6 +1421,8 @@ pub enum GuiAction {
     ResearchFactionTech(FactionTech),
     /// Train a retail roster unit by its sbps stem (`panzer_grenadier_squad_mp`).
     ProduceRetail(&'static str),
+    /// Index into the local army's ordered pack roster.
+    ProduceCustom(usize),
     /// Base-building research of the selected building's card (Mobilize Reserves, OKW Field
     /// Medics, British Hammer / Anvil, ...), `SimCommand::ResearchBuildingTech`.
     ResearchBuildingTech(BuildingTech),
@@ -1974,8 +1976,8 @@ pub struct SelectedFactionHeaderText;
 pub struct FactionHudRoot;
 
 /// Tracks which army's HUD is currently spawned in the scene.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SpawnedHudFaction(pub Faction);
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct SpawnedHudFaction(pub Faction, Option<String>);
 
 /// The layout the match HUD was last built in.
 #[derive(Resource, Clone, Copy, PartialEq, Eq)]
@@ -2234,6 +2236,15 @@ pub fn spawn_coh2_bottom_and_commander_hud(
     commands: &mut Commands,
     icons: &UiIconBank,
     player_faction: Faction,
+) {
+    spawn_army_hud(commands, icons, player_faction, None);
+}
+
+fn spawn_army_hud(
+    commands: &mut Commands,
+    icons: &UiIconBank,
+    player_faction: Faction,
+    custom: Option<(&poz2_sim::custom_factions::CustomFactionDef, &poz2_sim::ArmyStatsDb)>,
 ) {
     // End-caps on the centered VP ticker. Score text width cancels when both sides match,
     // so the 190px bars and the 3-star column stay fixed on screen center (see `spawn_hud`).
@@ -2985,7 +2996,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     .with_children(|info_row| {
                         // Subtle army watermark on the right side (Soviet star, or the
                         // local army's own crest for the other four armies).
-                        if let Some(star_wm) = icons.get(faction_watermark_icon(player_faction)) {
+                        if let Some(star_wm) = icons.get("media:crest").or_else(|| icons.get(faction_watermark_icon(player_faction))) {
                             info_row.spawn((
                                 ImageNode {
                                     image: star_wm,
@@ -3788,6 +3799,17 @@ pub fn spawn_coh2_bottom_and_commander_hud(
                     ..default()
                 })
                 .with_children(|row| {
+                    if let Some((def, db)) = custom {
+                        for (index, entry) in def.roster.iter().enumerate() {
+                            let column = def.roster[..index].iter().filter(|e| e.building == entry.building).count();
+                            let Some(&key) = ["Q", "W", "E", "R"].get(column) else { continue };
+                            let Some(bp) = db.squad_blueprint(&entry.squad) else { continue };
+                            let base = db.mods.added_squads.get(&entry.squad).map_or("", String::as_str);
+                            let icon = roster_icon_for_squad(player_faction, base, bp.role, &bp.display_name, false);
+                            let picture = icons.get(&format!("media:{}.icon", entry.squad)).or_else(|| icons.get(icon));
+                            grid_tile!(row, picture, key, "", GuiAction::ProduceCustom(index), 57.0);
+                        }
+                    }
                     // Wehrmacht, OKW and US Forces train their real retail roster: every unit
                     // of every building gets a tile, and sync shows the focused building's.
                     for unit in poz2_sim::retail_roster(player_faction) {
@@ -4896,7 +4918,7 @@ pub fn spawn_coh2_bottom_and_commander_hud(
             spawn_fixed_card_cells(card, true);
         });
 
-    commands.insert_resource(SpawnedHudFaction(player_faction));
+    commands.insert_resource(SpawnedHudFaction(player_faction, custom.map(|(def, _)| def.id.clone())));
 }
 
 /// Rebuilds the army-specific bottom HUD (commander title, crest watermark, HQ research
@@ -4920,13 +4942,15 @@ pub fn sync_hud_faction_rebuild(
         .map(|p| p.faction)
         .unwrap_or(Faction::Soviet);
     let was = laid_out.map_or(HudLayout::default(), |l| l.0);
-    if spawned.as_ref().map(|s| s.0) == Some(live_faction) && was == layout {
+    let custom = sim.world.player_custom_faction(sim.local_player_id);
+    if spawned.as_ref().is_some_and(|s| s.0 == live_faction && s.1.as_ref() == custom.map(|d| &d.id))
+        && was == layout && (custom.is_none() || !icons.is_changed()) {
         return;
     }
     for ent in &roots {
         commands.entity(ent).despawn_recursive();
     }
-    spawn_coh2_bottom_and_commander_hud(&mut commands, &icons, live_faction);
+    spawn_army_hud(&mut commands, &icons, live_faction, custom.map(|def| (def, &sim.world.stats)));
     if layout == HudLayout::Compact {
         commands.queue(hud_layout::arrange_compact);
     }
@@ -5032,6 +5056,7 @@ fn tile_can_lock(action: GuiAction) -> bool {
             | GuiAction::ResearchFactionTech(_)
             | GuiAction::ResearchBuildingTech(_)
             | GuiAction::ProduceRetail(_)
+            | GuiAction::ProduceCustom(_)
             | GuiAction::Produce(_)
             | GuiAction::BuildStructure(_)
             | GuiAction::BuildDefense(_)
@@ -6650,14 +6675,14 @@ pub fn sync_top_right_roster(
     let shield_tex = icons.get("COH2HUDStyles_Unit_Decorator_Small_40x56");
     for sq in sim.world.squads.values().filter(|s| s.owner == local_pid) {
         if !present.contains(&sq.id) {
-            let icon_h = icons
-                .get(roster_icon_for_squad(
+            let icon_h = icons.get(&format!("media:{}.icon", sq.retail_squad))
+                .or_else(|| icons.get(roster_icon_for_squad(
                     p0_faction,
                     &sq.retail_squad,
                     sq.role,
                     &sq.display_name,
                     sq.weapon.is_mortar,
-                ))
+                )))
                 .unwrap_or_default();
             let badge = commands
                 .spawn((
@@ -7260,7 +7285,7 @@ pub struct TaskbarChrome<'w, 's> {
 pub fn update_resource_and_portrait_hud(
     sim: Res<SimResource>,
     ctrl: Res<PlayerControlState>,
-    icons: Res<UiIconBank>,
+    (icons, media): (Res<UiIconBank>, Option<Res<crate::mod_media::ArmyMedia>>),
     mut mp_q: Query<
         &mut Text,
         (
@@ -7464,7 +7489,14 @@ pub fn update_resource_and_portrait_hud(
                 .unwrap_or(BuildingKind::Hq);
             building_portrait_symbol(p0.faction, kind)
         };
-        if let Some(h) = icons.get(sym) {
+        let custom = if let Some(sq) = first_sq.as_ref() {
+            icons.get(&format!("media:{}.portrait", sq.retail_squad))
+        } else if sel_def.is_none() && world_card.is_none() && sim.world.player_custom_faction(local_pid).is_some() {
+            let kind = ctrl.selected_building.and_then(|id| sim.world.buildings.iter().find(|b| b.id == id))
+                .map_or(BuildingKind::Hq, |b| b.kind);
+            icons.get(&format!("media:{kind:?}.portrait"))
+        } else { None };
+        if let Some(h) = custom.or_else(|| icons.get(sym)) {
             set_neq!(pimg.image, h);
         }
     }
@@ -7644,7 +7676,7 @@ pub fn update_resource_and_portrait_hud(
         } else {
             StructureState::Building(building.build_progress)
         };
-        let title = building_title(p0.faction, building.kind);
+        let title = army_building_title(media.as_deref(), p0.faction, building.kind);
         let training = !building.production_queue.is_empty();
         let queue = if training {
             // Active training bar renders live progress right below title/desc without clipping.
@@ -7674,7 +7706,7 @@ pub fn update_resource_and_portrait_hud(
         // Default HQ card while the HQ is training: keep top compact so the active training bar
         // and cancelable queue slots sit prominently in view.
         if let Ok(mut t) = title_q.get_single_mut() {
-            set_neq!(t.0, building_title(p0.faction, BuildingKind::Hq));
+            set_neq!(t.0, army_building_title(media.as_deref(), p0.faction, BuildingKind::Hq));
         }
         if let Ok(mut t) = desc_q.get_single_mut() {
             set_neq!(t.0, String::new());
@@ -7687,6 +7719,11 @@ pub fn update_resource_and_portrait_hud(
         }
     } else {
         let (title, desc, stats, hint) = hq_default_card_lines(p0.faction);
+        let custom = sim.world.player_custom_faction(local_pid).map(|_| (
+            army_building_title(media.as_deref(), p0.faction, BuildingKind::Hq),
+            building_roster_line(&sim.world, local_pid, p0.faction, BuildingKind::Hq)
+        ));
+        let (title, desc) = custom.as_ref().map_or((title, desc), |(n, d)| (n.as_str(), d.as_str()));
         if let Ok(mut t) = title_q.get_single_mut() {
             set_neq!(t.0, title.to_string());
         }
@@ -11763,13 +11800,39 @@ fn spec_tank_tile_unlocked(world: &poz2_sim::SimWorld, pid: poz2_sim::PlayerId, 
     }
 }
 
+fn custom_training(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    index: usize,
+) -> Option<poz2_sim::stats::UnitBlueprintStats> {
+    let entry = world.player_custom_faction(pid)?.roster.get(index)?;
+    Some(world.production_blueprint(pid, world.stats.squad_blueprint(&entry.squad)?))
+}
+
+fn custom_affordability(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    index: usize,
+) -> ActionAffordability {
+    let Some(bp) = custom_training(world, pid, index) else {
+        return ActionAffordability::LockedOrCooldown;
+    };
+    let kind = world.player_custom_faction(pid).unwrap().roster[index].building;
+    if !world.buildings.iter().any(|b| b.owner == pid && b.kind == kind && b.hp > 0.0
+        && b.is_complete() && b.production_queue.len() < PRODUCTION_QUEUE_SLOTS)
+    {
+        return ActionAffordability::LockedOrCooldown;
+    }
+    training_budget(world, pid, &bp)
+}
+
 /// Readiness of a roster unit tile: same gates as `SimCommand::ProduceRetail`.
 fn retail_produce_affordability(
     world: &poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
     sbps: &str,
 ) -> ActionAffordability {
-    let (Some(p), Some(unit)) = (world.players.get(pid as usize), poz2_sim::roster_unit(sbps))
+    let (Some(_), Some(unit)) = (world.players.get(pid as usize), poz2_sim::roster_unit(sbps))
     else {
         return ActionAffordability::LockedOrCooldown;
     };
@@ -11787,6 +11850,15 @@ fn retail_produce_affordability(
     {
         return ActionAffordability::LockedOrCooldown;
     }
+    training_budget(world, pid, &world.roster_production_blueprint(pid, unit))
+}
+
+fn training_budget(
+    world: &poz2_sim::SimWorld,
+    pid: poz2_sim::PlayerId,
+    bp: &poz2_sim::stats::UnitBlueprintStats,
+) -> ActionAffordability {
+    let p = &world.players[pid as usize];
     let queued_pop: u32 = world
         .buildings
         .iter()
@@ -11794,7 +11866,6 @@ fn retail_produce_affordability(
         .flat_map(|b| b.production_queue.iter())
         .map(|item| item.popcap)
         .sum();
-    let bp = world.roster_production_blueprint(pid, unit);
     if p.resources.manpower < bp.cost_mp
         || p.resources.munitions < bp.cost_mun
         || p.resources.fuel < bp.cost_fuel
@@ -13061,6 +13132,7 @@ fn gui_action_affordability(
             retail_build_affordability(&RetailBuildCard::of(world, local_pid, ctrl), i)
         }
         GuiAction::ProduceRetail(sbps) => retail_produce_affordability(world, local_pid, sbps),
+        GuiAction::ProduceCustom(index) => custom_affordability(world, local_pid, index),
         GuiAction::ResearchFactionTech(tech) => faction_tech_affordability(world, local_pid, tech),
         GuiAction::FireBaseArtillery(mode) => base_artillery_affordability(world, local_pid, mode),
         _ if forward_retreat_switch(world, local_pid, ctrl, action).is_some() => ActionAffordability::Ready,
@@ -16230,12 +16302,25 @@ fn production_queue_line(
 }
 
 /// Units this building trains, by their live names.
+fn army_building_title(media: Option<&crate::mod_media::ArmyMedia>, faction: Faction, kind: BuildingKind) -> String {
+    media.and_then(|m| m.building_names.get(&format!("{kind:?}"))).cloned()
+        .unwrap_or_else(|| building_title(faction, kind))
+}
+
 fn building_roster_line(
     world: &poz2_sim::SimWorld,
     pid: poz2_sim::PlayerId,
     faction: Faction,
     kind: BuildingKind,
 ) -> String {
+    if let Some(army) = world.player_custom_faction(pid) {
+        let units: Vec<_> = army.roster.iter().filter(|entry| entry.building == kind)
+            .filter_map(|entry| world.stats.squad_blueprint(&entry.squad))
+            .map(|bp| bp.display_name.clone()).collect();
+        if !units.is_empty() {
+            return format!("Trains: {}.", units.join(", "));
+        }
+    }
     let names: Vec<String> = if uses_retail_roster(faction) {
         poz2_sim::building_roster(faction, kind)
             .into_iter()
@@ -16832,6 +16917,13 @@ fn better_info_tooltip_body(
             Some((u.display_name.clone(), body))
         }
         GuiAction::ProduceRetail(sbps) => retail_produce_tooltip(world, local_pid, sbps),
+        GuiAction::ProduceCustom(index) => {
+            let bp = custom_training(world, local_pid, index)?;
+            let cost = short_cost_label(bp.cost_mp, bp.cost_mun, bp.cost_fuel);
+            let body = format!("{cost} / {} Pop / {:.0}s\n{}{}", bp.popcap, roster_train_secs(&bp),
+                unit_words(&bp).join("\n"), crate::qol::stat_block(&bp));
+            Some((bp.display_name, body))
+        }
         GuiAction::ResearchFactionTech(tech) => Some(faction_tech_tooltip(world, local_pid, tech)),
         _ if forward_retreat_switch(world, local_pid, ctrl, action).is_some() => {
             let on = world.forward_retreat_enabled(local_pid);
@@ -18201,6 +18293,11 @@ pub fn handle_command_gui_clicks(
                     false,
                 )
             }
+            GuiAction::ProduceCustom(index) => {
+                let on_tab = sim.world.player_custom_faction(local_pid)
+                    .and_then(|d| d.roster.get(index)).is_some_and(|e| e.building == production_focus);
+                (on_tab && custom_affordability(&sim.world, local_pid, index) == ActionAffordability::Ready, false, false)
+            }
             GuiAction::ProduceRetail(sbps) => {
                 let on_tab = poz2_sim::roster_unit(sbps).is_some_and(|unit| {
                     unit.faction == p0_faction && unit.trains_at().contains(&production_focus)
@@ -19167,6 +19264,12 @@ pub fn handle_command_gui_clicks(
                 GuiAction::Produce(role) => {
                     sfx.send(GameSfx::TrainUnit(role));
                     sim.issue_player_commands(&[SimCommand::Produce { role }]);
+                }
+                GuiAction::ProduceCustom(index) => {
+                    if let Some(bp) = custom_training(&sim.world, local_pid, index) {
+                        sfx.send(GameSfx::TrainUnit(bp.role));
+                        sim.issue_player_commands(&[SimCommand::ProduceRetail { sbps: bp.retail_squad }]);
+                    }
                 }
                 GuiAction::ProduceRetail(sbps) => {
                     if let Some(unit) = poz2_sim::roster_unit(sbps) {
@@ -20214,9 +20317,15 @@ pub fn sync_command_card_context(
                     Display::None
                 });
             }
+            GuiAction::ProduceCustom(index) => {
+                let shown = sim.world.player_custom_faction(local_pid).and_then(|d| d.roster.get(index))
+                    .is_some_and(|entry| entry.building == active_bldg_kind);
+                set_neq!(node.display, if shown { Display::Flex } else { Display::None });
+            }
             GuiAction::ProduceRetail(_) | GuiAction::ResearchFactionTech(_) => {
                 let base = desired == CommandGridMode::Base;
                 set_neq!(node.display, if retail_tile_shown(action, local_fac, base, active_bldg_kind)
+                    && (!matches!(action, GuiAction::ProduceRetail(_)) || sim.world.player_custom_faction(local_pid).is_none())
                     && spec_tank_tile_unlocked(&sim.world, local_pid, action)
                 {
                     Display::Flex
@@ -20684,6 +20793,8 @@ pub fn sync_command_card_context(
                 custom_color = color;
                 label
             }
+            GuiAction::ProduceCustom(index) => custom_training(&sim.world, local_pid, index)
+                .map(|bp| short_cost_label(bp.cost_mp, bp.cost_mun, bp.cost_fuel)).unwrap_or_default(),
             GuiAction::ProduceRetail(sbps) => {
                 let (label, color) = retail_produce_label(&sim.world, local_pid, sbps);
                 custom_color = color;
@@ -25084,6 +25195,7 @@ fn hq_card_action(action: GuiAction) -> bool {
         action,
         GuiAction::Produce(_)
             | GuiAction::ProduceRetail(_)
+            | GuiAction::ProduceCustom(_)
             | GuiAction::ProduceVariant(_)
             | GuiAction::ResearchTech(_)
             | GuiAction::ResearchFactionTech(_)
@@ -37453,7 +37565,9 @@ pub fn sync_enemy_inspect_tint(
     {
         (ALLY_INSPECT_HEADER.to_string(), ALLY_INSPECT_GREEN, ALLY_INSPECT_GREEN)
     } else {
-        (faction_commander_title(local_fac).to_string(), Color::srgb(0.36, 0.72, 1.0), HUD_GOLD)
+        let name = sim.world.player_custom_faction(pid)
+            .map_or_else(|| faction_commander_title(local_fac).to_string(), |a| a.display_name.clone());
+        (name, Color::srgb(0.36, 0.72, 1.0), HUD_GOLD)
     };
     for (mut text, mut col) in &mut header_q {
         if text.0 != header {

@@ -3653,7 +3653,11 @@ impl SimWorld {
         let starters: Vec<PlayerId> = (0..player_count as u8).collect();
         for pid in starters {
             let faction = world.players[pid as usize].faction;
-            if let Some(sid) = world.spawn_squad(pid, Self::starting_role(faction)) {
+            let starter = match world.player_custom_faction(pid) {
+                Some(def) => world.spawn_squad_by_id(pid, &def.starting_engineer.clone()),
+                None => world.spawn_squad(pid, Self::starting_role(faction)),
+            };
+            if let Some(sid) = starter {
                 world.m85_fall_in_before_hq(sid);
             }
         }
@@ -4908,6 +4912,16 @@ impl SimWorld {
     /// Queue retail roster unit `sbps` at the building that trains it. Same gates as
     /// `SimCommand::Produce`: unlock, price, popcap including queued units, a 5-slot queue.
     fn queue_roster_unit(&mut self, player_id: PlayerId, sbps: &str) {
+        if let Some(def) = self.player_custom_faction(player_id) {
+            if let Some(entry) = def.roster.iter().find(|e| e.squad == sbps)
+                && let Some(bp) = self.stats.squad_blueprint(sbps)
+            {
+                let building = entry.building;
+                let bp = self.production_blueprint(player_id, bp);
+                self.enqueue_roster_unit(player_id, sbps, bp, building, &[building]);
+            }
+            return;
+        }
         let Some(unit) = roster_unit(sbps) else {
             return;
         };
@@ -4928,6 +4942,17 @@ impl SimWorld {
             return;
         }
         let bp = self.roster_production_blueprint(player_id, unit);
+        self.enqueue_roster_unit(player_id, sbps, bp, unit.building, unit.trains_at());
+    }
+
+    fn enqueue_roster_unit(
+        &mut self,
+        player_id: PlayerId,
+        sbps: &str,
+        bp: UnitBlueprintStats,
+        building: BuildingKind,
+        trains_at: &[BuildingKind],
+    ) {
         let queued_pop: u32 = self
             .buildings
             .iter()
@@ -4956,19 +4981,19 @@ impl SimWorld {
             .filter(|&i| {
                 let b = &self.buildings[i];
                 b.owner == player_id
-                    && unit.trains_at().contains(&b.kind)
+                    && trains_at.contains(&b.kind)
                     && b.is_complete()
                     && b.production_queue.len() < 5
             })
             .min_by_key(|&i| {
                 let b = &self.buildings[i];
                 (
-                    if unit.trains_at().len() > 1 {
+                    if trains_at.len() > 1 {
                         b.production_queue.len()
                     } else {
                         0
                     },
-                    b.kind != unit.building,
+                    b.kind != building,
                     i,
                 )
             })
@@ -4981,12 +5006,12 @@ impl SimWorld {
         r.fuel -= bp.cost_fuel;
         let total_secs = bp.build_time_secs.max(4.0);
         self.buildings[bi].production_queue.push(ProductionItem {
-            role: unit.role,
+            role: bp.role,
             remaining_secs: total_secs,
             total_secs,
             popcap: bp.popcap,
             variant: None,
-            retail_sbps: Some(unit.sbps.to_string()),
+            retail_sbps: Some(sbps.to_owned()),
         });
     }
 
@@ -7112,7 +7137,7 @@ impl SimWorld {
                     self.start_bunker_upgrade(player_id, defense_id, upgrade);
                 }
                 SimCommand::Produce { role } => {
-                    if !self.role_unlocked(player_id, role) {
+                    if self.player_custom_faction(player_id).is_some() || !self.role_unlocked(player_id, role) {
                         return;
                     }
                     let faction = self.players[player_id as usize].faction;
@@ -7697,10 +7722,8 @@ impl SimWorld {
                         let removed = b.production_queue.remove(queue_index);
                         let bp = match (removed.variant, removed.retail_sbps.as_deref()) {
                             (Some(v), _) => variant_blueprint(&self.stats, v),
-                            (None, Some(sbps)) => match roster_unit(sbps) {
-                                Some(unit) => self.stats.roster_blueprint(unit),
-                                None => self.stats.get_for_faction(faction, removed.role).clone(),
-                            },
+                            (None, Some(sbps)) => self.stats.squad_blueprint(sbps)
+                                .unwrap_or_else(|| self.stats.get_for_faction(faction, removed.role).clone()),
                             (None, None) => {
                                 self.stats.get_for_faction(faction, removed.role).clone()
                             }
@@ -8013,7 +8036,9 @@ impl SimWorld {
                     }
                 }
                 SimCommand::ProduceVariant { variant } => {
-                    self.queue_variant(player_id, variant);
+                    if self.player_custom_faction(player_id).is_none() {
+                        self.queue_variant(player_id, variant);
+                    }
                 }
                 SimCommand::CancelFieldDefense { defense_id } => {
                     self.cancel_field_defense(player_id, defense_id);
@@ -11446,13 +11471,11 @@ impl SimWorld {
             }
         }
         for (owner, role, bid, variant, retail_sbps) in ready {
-            let roster = retail_sbps.as_deref().and_then(roster_unit);
-            let spawned = match variant {
-                None if roster.is_some() => {
-                    let unit = roster.expect("checked");
-                    let bp = self.stats.roster_blueprint(unit);
+            let roster = retail_sbps.as_deref().and_then(|id| self.stats.squad_blueprint(id));
+            let spawned = match (variant, roster) {
+                (None, Some(bp)) => {
                     let sid = self.spawn_blueprint(owner, bp);
-                    if unit.sbps == "sws_halftrack_squad_mp" {
+                    if retail_sbps.as_deref() == Some("sws_halftrack_squad_mp") {
                         self.m69.sws_called.insert(owner);
                     }
                     // Spawned at this building; drop the role building's rally.
@@ -11462,7 +11485,7 @@ impl SimWorld {
                     }
                     sid
                 }
-                Some(v) => {
+                (Some(v), _) => {
                     let bp = variant_blueprint(&self.stats, v);
                     let sid = self.spawn_blueprint(owner, bp);
                     // The variant's role points at another building; drop that building's
@@ -11473,7 +11496,7 @@ impl SimWorld {
                     }
                     sid
                 }
-                None => self.spawn_squad(owner, role),
+                (None, None) => self.spawn_squad(owner, role),
             };
             if let Some(sid) = spawned {
                 self.m85_come_out(sid, bid);

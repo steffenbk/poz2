@@ -19,6 +19,9 @@ anyhow.workspace = true
 bevy.workspace = true
 clap.workspace = true
 flate2.workspace = true
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+png = "0.18"
+lewton = "0.10"
 poz2-art.workspace = true
 poz2-map.workspace = true
 poz2-net = { workspace = true, features = ["p2p"] }
