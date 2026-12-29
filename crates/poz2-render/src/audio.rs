@@ -4094,7 +4094,7 @@ pub fn update_game_audio(
     combat_q: Query<&AudioSink, With<CombatMusicTrack>>,
     engine_q: Query<&AudioSink, With<TankEngineLoop>>,
     mut timed_q: Query<(Entity, &mut TimedSfx)>,
-    (global_volume, options): (Res<GlobalVolume>, Option<Res<crate::GameOptions>>),
+    (global_volume, options, media): (Res<GlobalVolume>, Option<Res<crate::GameOptions>>, Option<Res<crate::mod_media::ArmyMedia>>),
     // Bevy caps a system at 16 parameters: the per-vehicle engine loops, the M38b
     // ambience bed, the M47 spatial listener and the battlefield's sounds share one tuple.
     (mut m38_engine_q, mut bed_q, listener_q, battlefield_q): (
@@ -4217,6 +4217,10 @@ pub fn update_game_audio(
     // M86: what was ordered, for the reply. An order whose event below does not speak for it
     // (command card, minimap) is answered after the loop.
     let mut order = if speech_faction.is_some() { take_order_note() } else { None };
+    let media = media.as_deref().filter(|_| !in_menu && speech_faction.is_some());
+    let reply = |note: OrderNote| {
+        custom_order(media, &sim.world, note).unwrap_or_else(|| order_reply_pool(&bank, &sim.world, note))
+    };
     for ev in sfx_events.read() {
         match ev {
             // One press asked for twice (`crate::ui_clicks` and the button itself) clicks once.
@@ -4260,6 +4264,13 @@ pub fn update_game_audio(
                 is_mortar,
                 retail_squad,
             } => {
+                if let Some(pool) = media.and_then(|m| m.voice(retail_squad, "select")) {
+                    if director.voice_cd <= 0.0 {
+                        play_voice(&mut commands, director.pick(pool), MIX_UNIT_SELECT_GAIN);
+                        director.voice_cd = 1.65;
+                    }
+                    continue;
+                }
                 // M38: a long run of quick clicks on one squad earns its annoyed line.
                 let clock = director.clock;
                 let click_key = format!("{retail_squad}|{name}");
@@ -4306,7 +4317,8 @@ pub fn update_game_audio(
                         continue;
                     };
                     let pool = match order.take_if(|o| o.voice != OrderVoice::Retreat) {
-                        Some(note) => order_reply_pool(&bank, &sim.world, note),
+                        Some(note) => reply(note),
+                        None if let Some(pool) = media.and_then(|m| m.voice(retail_squad, "ack")) => pool,
                         None => m38_unit_voice_pool(
                             &bank,
                             faction,
@@ -4329,7 +4341,7 @@ pub fn update_game_audio(
                     };
                     // The squad told to run shouts it, not the army's line infantry.
                     let pool = match order.take_if(|o| o.voice == OrderVoice::Retreat) {
-                        Some(note) => order_reply_pool(&bank, &sim.world, note),
+                        Some(note) => reply(note),
                         None => shout_pool(&bank, faction, Shout::Retreat),
                     };
                     let h = director.pick(pool);
@@ -4369,7 +4381,7 @@ pub fn update_game_audio(
     if let Some(note) = order
         && director.voice_cd <= 0.0
     {
-        let h = director.pick(order_reply_pool(&bank, &sim.world, note));
+        let h = director.pick(reply(note));
         if h.is_some() {
             play_voice(&mut commands, h, MIX_UNIT_ORDER_GAIN);
             director.voice_cd = 1.75;
@@ -4385,7 +4397,7 @@ pub fn update_game_audio(
     if sim.world.tick != director.last_sim_tick {
         director.last_sim_tick = sim.world.tick;
         observe_under_fire(&mut commands, &mut director, &bank, &sim, ear);
-        observe_voice_triggers(&mut commands, &mut director, &bank, &sim, ear);
+        observe_voice_triggers(&mut commands, &mut director, &bank, &sim, ear, media);
         observe_m38_foley(&mut commands, &mut director, &bank, &sim, ear);
         // M38b: planes, smoke, flares, collapses, vehicle deaths, crushing, ice, doors.
         let clock = director.clock;
@@ -4931,7 +4943,7 @@ pub fn update_game_audio(
         }
     }
 
-    update_suppression_voices(&mut commands, &mut director, &bank, &sim, ear);
+    update_suppression_voices(&mut commands, &mut director, &bank, &sim, ear, media);
     if let Some(faction) = speech_faction {
         observe_match_announcer(&mut director, &sim, faction);
         drain_announcer(&mut commands, &mut director, &bank, faction);
@@ -4963,6 +4975,7 @@ fn update_suppression_voices(
     bank: &AudioBank,
     sim: &SimResource,
     ear: CameraEar,
+    media: Option<&crate::mod_media::ArmyMedia>,
 ) {
     let mut live = HashSet::new();
     let mut best: Option<(f32, u32, bool, Faction, Speaker)> = None;
@@ -5014,7 +5027,9 @@ fn update_suppression_voices(
     // The squad's own pin line, then another speaker of the same army, then that
     // army's legacy pin pool. An empty pool stays silent.
     let own = m38_voice_pool(bank, speaker, VoiceLine::Pinned);
-    let pool = if !own.is_empty() {
+    let pool = if let Some(pool) = media.and_then(|m| m.voice("army", "pinned")) {
+        pool
+    } else if !own.is_empty() {
         own
     } else {
         pin_voice_pool(bank, faction)
@@ -9899,6 +9914,8 @@ pub(crate) fn incoming_fire_routes(world: &SimWorld, local: u8) -> Vec<TriggerRo
 /// M86: what an order asks of the squad that answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OrderVoice {
+    Stop,
+    Build,
     Move,
     Attack,
     AttackInfantry,
@@ -9909,6 +9926,18 @@ pub(crate) enum OrderVoice {
 }
 
 impl OrderVoice {
+    fn cue(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Build => "build",
+            Self::Move => "move",
+            Self::Attack | Self::AttackInfantry | Self::AttackArmor => "attack",
+            Self::AttackMove => "attack_move",
+            Self::Capture => "capture",
+            Self::Retreat => "retreat",
+        }
+    }
+
     #[cfg(test)]
     pub(crate) const ALL: [Self; 7] = [
         Self::Move,
@@ -9924,7 +9953,7 @@ impl OrderVoice {
     fn lines(self) -> &'static [VoiceLine] {
         use VoiceLine as L;
         match self {
-            Self::Move => &[],
+            Self::Move | Self::Stop | Self::Build => &[],
             Self::Attack => &[L::Attack],
             Self::AttackInfantry => &[L::AttackInfantry, L::Attack],
             Self::AttackArmor => &[L::EngageArmor, L::Attack],
@@ -9957,6 +9986,9 @@ pub(crate) fn order_note(world: &SimWorld, local: u8, cmds: &[poz2_sim::SimComma
             c => c,
         };
         let (squad, voice) = match cmd {
+            C::Stop { squad_id } if world.player_custom_faction(local).is_some() => (*squad_id, O::Stop),
+            C::ConstructBuilding { squad_id, .. } | C::BuildFieldDefense { squad_id, .. }
+            | C::BuildRetailConstruction { squad_id, .. } if world.player_custom_faction(local).is_some() => (*squad_id, O::Build),
             C::Move { squad_id, .. }
             | C::ReverseMove { squad_id, .. }
             | C::Garrison { squad_id, .. } => (*squad_id, O::Move),
@@ -9991,6 +10023,12 @@ pub(crate) fn note_orders(world: &SimWorld, local: u8, cmds: &[poz2_sim::SimComm
     {
         *last = Some(note);
     }
+}
+
+fn custom_order<'a>(
+    media: Option<&'a crate::mod_media::ArmyMedia>, world: &SimWorld, note: OrderNote,
+) -> Option<&'a [Handle<AudioSource>]> {
+    media?.voice(&world.squads.get(&note.squad)?.retail_squad, note.voice.cue())
 }
 
 fn take_order_note() -> Option<OrderNote> {
@@ -10757,6 +10795,7 @@ fn observe_voice_triggers(
     bank: &AudioBank,
     sim: &SimResource,
     ear: CameraEar,
+    media: Option<&crate::mod_media::ArmyMedia>,
 ) {
     let (world, local, clock) = (&sim.world, sim.local_player_id, director.clock);
     let mut routes = placed_trigger_routes(world, &world.last_voice_events, local);
@@ -10793,7 +10832,19 @@ fn observe_voice_triggers(
         let Some(voice) = r.voice else {
             continue;
         };
-        if let TriggerVoice::Intel(f, l) = voice {
+        let cue = match r.kind {
+            TriggerKind::CaptureComplete => "captured",
+            TriggerKind::RepairStarted => "repair",
+            TriggerKind::RepairComplete => "repaired",
+            TriggerKind::BuildingComplete => "built",
+            TriggerKind::ModelLost => "hit",
+            TriggerKind::VehicleCritical => "damaged",
+            TriggerKind::EnemyKilled => "kill",
+            _ => "",
+        };
+        if let Some(pool) = media.and_then(|m| m.voice("army", cue)) {
+            play_voice(commands, director.pick(pool), MIX_UNIT_ORDER_GAIN);
+        } else if let TriggerVoice::Intel(f, l) = voice {
             // Announcer lines queue with the rest of the announcer, at the front.
             if m38_intel_pool(bank, f, l).is_empty() && !bank.speechless {
                 continue;
@@ -18840,6 +18891,57 @@ mod tests {
     /// Ordering a technology sounds retail's own confirmation, and an install without that
     /// clip still answers with the event cue.
     #[test]
+    fn custom_army_starter_plays_the_pack_selection_voice() {
+        use bevy::ecs::system::RunSystemOnce;
+        use crate::mod_manager::{ModAction, ModManager};
+        use crate::mod_media::ArmyMedia;
+        let Some(dir) = std::env::var_os("POZ2_TEST_ARMY_DIR") else { return };
+        let root = std::path::PathBuf::from(dir);
+        if !root.join("media").exists() { return }
+        let pack = poz2_vfs::NativeModPack::load(&root).unwrap();
+        let mut lobby = crate::lobby::LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        lobby.native_mods = ModManager::open(
+            vec![root.parent().unwrap().to_owned()], None, poz2_sim::ArmyStatsDb::defaults(),
+        );
+        crate::mod_manager::act(&mut lobby, &ModAction::Toggle(pack.manifest.id.clone()));
+        lobby.open = false;
+        let mut world = sounding_world();
+        let mut db = poz2_sim::ArmyStatsDb::defaults();
+        db.apply_mod_pack(&pack).unwrap();
+        let army = db.mods.custom_factions.iter().next().unwrap().clone();
+        let spec = std::fs::read(root.join("media").join(format!("{}.json", army.id))).unwrap();
+        let spec: serde_json::Value = serde_json::from_slice(&spec).unwrap();
+        if spec["voices"][&army.starting_engineer]["select"].is_null() { return }
+        db.select_custom_faction(0, &army.id).unwrap();
+        let bp = db.squad_blueprint(&army.starting_engineer).unwrap();
+        {
+            let mut sim = world.resource_mut::<SimResource>();
+            sim.local_player_id = 0;
+            sim.world.players[0].faction = army.base_faction;
+            sim.world.stats = db;
+        }
+        world.insert_resource(lobby);
+        world.init_resource::<crate::gui::UiIconBank>();
+        world.init_resource::<ArmyMedia>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<AudioSource>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<bevy::render::mesh::skinning::SkinnedMeshInverseBindposes>>();
+        world.run_system_once(crate::mod_media::sync).unwrap();
+        let expected = world.resource::<ArmyMedia>().voice(&army.starting_engineer, "select").unwrap().to_vec();
+        world.send_event(GameSfx::UnitSelect {
+            role: bp.role, name: bp.display_name, is_mortar: bp.weapon.is_mortar, retail_squad: bp.retail_squad,
+        });
+        hear(&mut world, &[]);
+        let mut sounds = world.query::<(&AudioPlayer, &PlaybackSettings)>();
+        assert!(sounds.iter(&world).any(|(clip, settings)| expected.contains(&clip.0) && settings.volume.get() > 0.0));
+        world.resource_mut::<SimResource>().world.stats = poz2_sim::ArmyStatsDb::defaults();
+        world.run_system_once(crate::mod_media::sync).unwrap();
+        assert!(world.resource::<ArmyMedia>().voice(&army.starting_engineer, "select").is_none());
+    }
+
+    #[test]
     fn a_technology_order_is_confirmed_with_a_sound_of_its_own() {
         let mut assets = Assets::<AudioSource>::default();
         let mut clip = || assets.add(AudioSource { bytes: Vec::new().into() });
@@ -21383,7 +21485,7 @@ mod tests {
                 must(bark(false), &[], &format!("{who} selected"));
                 for voice in OrderVoice::ALL {
                     let tags: &[&str] = match voice {
-                        OrderVoice::Move => &[],
+                        OrderVoice::Move | OrderVoice::Stop | OrderVoice::Build => &[],
                         OrderVoice::Attack => &["_atk_"],
                         OrderVoice::AttackInfantry => &["_atk_"],
                         OrderVoice::AttackArmor => &["_atk_"],

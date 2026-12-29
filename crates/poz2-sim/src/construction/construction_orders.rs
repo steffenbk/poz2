@@ -550,9 +550,10 @@ impl SimWorld {
         let Some(p) = self.players.get(player_id as usize) else {
             return 0.0;
         };
-        self.stats
-            .get_for_faction(p.faction, SquadRole::Pioneer)
-            .cost_mp
+        self.custom_engineer(player_id).map_or_else(
+            || self.stats.get_for_faction(p.faction, SquadRole::Pioneer).cost_mp,
+            |bp| bp.cost_mp,
+        )
     }
 
     /// [`SimCommand::CallInEmergencyEngineers`]: one engineer squad walks on from the map
@@ -572,10 +573,9 @@ impl SimWorld {
             return None;
         }
         self.players[player_id as usize].resources.manpower -= cost;
-        let bp = self
-            .stats
-            .get_for_faction(faction, SquadRole::Pioneer)
-            .clone();
+        let bp = self.custom_engineer(player_id).unwrap_or_else(|| {
+            self.stats.get_for_faction(faction, SquadRole::Pioneer).clone()
+        });
         let hq = self
             .buildings
             .iter()

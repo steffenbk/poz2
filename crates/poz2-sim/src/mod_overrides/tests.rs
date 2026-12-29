@@ -494,6 +494,133 @@ roster = [{ squad = "tommies", building = "hq" }]
 commanders = [{ id = "c", display_name = "C", abilities = ["SectorArtillery"] }]
 "#;
 
+fn custom_seat_world() -> SimWorld {
+    let mut db = ArmyStatsDb::defaults();
+    let data = r#"
+[squads.local_crew_mp]
+base = "pioneer_squad_mp"
+cost_mp = "+10%"
+[squads.local_line_mp]
+base = "grenadier_squad_mp"
+[factions.local_army]
+display_name = "Local army"
+side = "axis"
+base_faction = "german"
+starting_engineer = "local_crew_mp"
+roster = [
+    { squad = "local_crew_mp", building = "hq" },
+    { squad = "local_line_mp", building = "barracks" },
+]
+"#;
+    db.apply_mod_pack(&pack_of("test", ModPackKind::Faction, &[("a.toml", data)])).unwrap();
+    assert!(db.select_custom_faction(0, "unknown").is_err());
+    db.select_custom_faction(0, "local_army").unwrap();
+    let setup = MatchSetup {
+        seed: 1,
+        players: vec![(0, Faction::Wehrmacht), (1, Faction::Wehrmacht)],
+    };
+    SimWorld::from_map_with_setup(gameplay_tests::test_map(false), db, &setup)
+}
+
+#[test]
+fn custom_army_refuses_base_dispatch_before_payment() {
+    for key in ["tiger_tank", "mortar_halftrack", "relief_infantry"] {
+        let mut w = custom_seat_world();
+        let commander = crate::RETAIL_COMMANDERS.iter().find(|c| {
+            c.faction == Faction::Wehrmacht && c.doctrine().iter().any(|row| row.key() == key)
+        }).unwrap();
+        let server_id = commander.server_id;
+        let slot = commander.doctrine().iter().position(|a| a.key() == key).unwrap() as u8;
+        let row = commander.doctrine()[slot as usize];
+        for player in [0, 1] {
+            w.set_player_retail_commanders(player, [Some(server_id), None, None]);
+            w.apply_commands(player, &[SimCommand::SelectRetailCommander { server_id }]);
+            let p = &mut w.players[player as usize];
+            p.command_points = 30;
+            p.resources.manpower = 5000.0;
+            p.resources.fuel = 5000.0;
+            p.resources.munitions = 5000.0;
+            p.doctrine_cooldowns.clear();
+        }
+        assert!(w.doctrine_terms(1, row).is_some(), "{key}");
+        assert!(w.doctrine_terms(0, row).is_none(), "{key}");
+        assert!(w.retail_ability_block(0, slot).is_some());
+        assert!(w.active_retail_commander(0).is_some());
+        let before = w.squads.len();
+        w.apply_commands(0, &[SimCommand::UseRetailCommanderAbility { slot, x: 0.0, z: 0.0 }]);
+        w.execute_doctrine(0, row, 0.0, 0.0);
+        assert_eq!(before, w.squads.len(), "{key}");
+        let p = &w.players[0];
+        assert_eq!((p.resources.manpower, p.resources.fuel, p.resources.munitions), (5000.0, 5000.0, 5000.0));
+        assert!(p.doctrine_cooldowns.is_empty());
+        if key != "relief_infantry" {
+            w.execute_doctrine(1, row, 0.0, 0.0);
+            assert!(w.squads.len() > before, "stock player lost {key}");
+        }
+    }
+}
+
+#[test]
+fn custom_army_blocks_legacy_dispatches_without_charging() {
+    use crate::{CommanderAbilityKind as Ability, CommanderId};
+    let mut w = custom_seat_world();
+    for (commander, ability) in [
+        (CommanderId::FestungSupport, Ability::MortarHalftrack),
+        (CommanderId::JaegerArmor, Ability::CallInTiger),
+    ] {
+        w.players[0].commander = Some(commander);
+        w.players[0].command_points = 30;
+        w.players[0].resources.manpower = 5000.0;
+        w.players[0].resources.fuel = 5000.0;
+        let before = w.squads.len();
+        assert!(w.excludes_legacy_dispatch(0, ability));
+        assert!(!w.excludes_legacy_dispatch(1, ability));
+        w.apply_commands(0, &[SimCommand::UseCommanderAbility { ability, x: 0.0, z: 0.0 }]);
+        assert_eq!(before, w.squads.len());
+        assert_eq!(w.players[0].resources.manpower, 5000.0);
+        assert_eq!(w.players[0].resources.fuel, 5000.0);
+        assert!(!w.players[0].ability_cooldowns.contains_key(&ability));
+    }
+    assert!(!w.excludes_legacy_dispatch(0, Ability::SectorArtillery));
+}
+
+#[test]
+fn custom_army_preserves_support_and_emergency_builders() {
+    let mut w = custom_seat_world();
+    let support = crate::DoctrineAbility::by_key("sector_artillery").unwrap();
+    assert!(w.doctrine_terms(0, support).is_some());
+    let price = w.stats.squad_blueprint("local_crew_mp").unwrap().cost_mp;
+    assert!(close(w.emergency_engineers_cost(0), price));
+    w.squads.retain(|_, s| s.owner != 0);
+    w.buildings.iter_mut().find(|b| b.kind == BuildingKind::Hq && b.owner == 0).unwrap().hp = 0.0;
+    w.players[0].resources.manpower = price;
+    let id = w.call_in_emergency_engineers(0).unwrap();
+    assert_eq!(w.squads[&id].retail_squad, "local_crew_mp");
+    assert!(close(w.players[0].resources.manpower, 0.0));
+}
+
+#[test]
+fn custom_training_is_seat_scoped_and_refundable() {
+    let mut w = custom_seat_world();
+    let crew_count = |w: &SimWorld| w.squads.values().filter(|q| q.retail_squad == "local_crew_mp").count();
+    assert_eq!(crew_count(&w), 1);
+    let order = |sbps: &str| SimCommand::ProduceRetail { sbps: sbps.into() };
+    w.apply_commands(1, &[order("local_crew_mp")]);
+    w.apply_commands(0, &[order("pioneer_squad_mp"), order("local_line_mp")]);
+    assert!(w.buildings.iter().all(|b| b.production_queue.is_empty()));
+    let price = w.stats.squad_blueprint("local_crew_mp").unwrap().cost_mp;
+    w.players[0].resources.manpower = price;
+    w.apply_commands(0, &[order("local_crew_mp")]);
+    let hq = w.buildings.iter().find(|b| !b.production_queue.is_empty()).unwrap().id;
+    assert!(close(w.players[0].resources.manpower, 0.0));
+    w.apply_commands(0, &[SimCommand::CancelProduction { building_id: hq, queue_index: 0 }]);
+    assert!(close(w.players[0].resources.manpower, price));
+    w.apply_commands(0, &[order("local_crew_mp")]);
+    w.buildings.iter_mut().find(|b| b.id == hq).unwrap().production_queue[0].remaining_secs = 0.0;
+    w.step_production_queues();
+    assert_eq!(crew_count(&w), 2);
+}
+
 #[test]
 fn custom_factions_resolve_their_ids_and_leave_the_five_armies_alone() {
     let mut db = ArmyStatsDb::defaults();

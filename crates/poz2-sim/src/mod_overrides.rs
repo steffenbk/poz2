@@ -1123,6 +1123,7 @@ impl<'a> PackRun<'a> {
             starting_hq,
             starting_engineer,
             roster,
+            seats: Default::default(),
             commanders,
         })
     }

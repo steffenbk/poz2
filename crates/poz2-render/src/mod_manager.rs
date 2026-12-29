@@ -175,6 +175,26 @@ impl ModManager {
         self.active.iter().map(|pack| pack.manifest.id.clone()).collect()
     }
 
+    /// The first skirmish adapter uses the German building tree and four keys per row.
+    /// Resolve the active pack order once when the picker opens, never per frame.
+    pub(crate) fn next_custom_army(&self, current: Option<&str>) -> Option<(String, String)> {
+        if self.active.is_empty() {
+            return None;
+        }
+        let mut db = self.vanilla.as_deref()?.clone();
+        db.apply_mod_packs(&self.active).ok()?;
+        let candidates: Vec<_> = db.mods.custom_factions.iter()
+            .filter(|def| def.base_faction == poz2_sim::Faction::Wehrmacht)
+            .filter(|def| def.roster.iter().all(|e| {
+                def.roster.iter().filter(|other| other.building == e.building).count() <= 4
+            }))
+            .map(|def| (def.id.clone(), plain(&def.display_name, 32)))
+            .collect();
+        let mut choices = candidates.into_iter().filter(|(id, _)| db.select_custom_faction(0, id).is_ok());
+        let first = choices.next()?;
+        Some(choices.find(|(id, _)| current.is_some_and(|c| id.as_str() > c)).unwrap_or(first))
+    }
+
     /// The active packs as a lobby announces them.
     pub fn mod_set(&self) -> ModSet {
         let applied: Vec<AppliedMod> = self.active.iter().map(NativeModPack::identity).collect();
@@ -345,7 +365,7 @@ fn guest_lock(lobby: &LobbyState) -> Option<&'static str> {
 }
 
 /// Do what a button says.
-fn act(lobby: &mut LobbyState, action: &ModAction) {
+pub(crate) fn act(lobby: &mut LobbyState, action: &ModAction) {
     let pages = page_count(lobby.native_mods.rows_len());
     match action {
         ModAction::PreviousPage => lobby.native_mods.page = lobby.native_mods.page.saturating_sub(1),
@@ -561,11 +581,15 @@ fn press_buttons(mut lobby: ResMut<LobbyState>, pressed: Query<(&Interaction, &M
 /// The lobby this machine would host or play announces its own mods; a guest's lobby holds
 /// the host's.
 fn announce_mods(mut lobby: ResMut<LobbyState>) {
+    if !matches!(lobby.net, NetMode::Offline) || lobby.session_view.is_some() {
+        lobby.custom_pick = None;
+    }
     if matches!(lobby.net, NetMode::Client { assigned_player_id: Some(_), .. }) {
         return;
     }
     let set = lobby.native_mods.mod_set();
     if lobby.lobby.mod_set() != set {
+        lobby.custom_pick = None;
         lobby.lobby.set_mods(set);
     }
 }

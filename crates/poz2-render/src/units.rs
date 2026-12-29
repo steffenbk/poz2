@@ -4554,6 +4554,7 @@ pub struct UnitRenderLibrary {
     /// Skeletal rest-pose hierarchy for animated infantry models (all 5 factions).
     pub skeletons: HashMap<UnitArtKind, UnitSkeleton>,
     /// Per-submesh GPU inverse bindposes and palette-to-skeleton mappings for infantry.
+    pub exposed_skin: HashMap<UnitArtKind, Vec<usize>>,
     pub skin_palettes: HashMap<UnitArtKind, Vec<Option<SubmeshSkinData>>>,
     /// Handheld small arms bound to the soldier `rifle_bone` (rifles, SMGs, LMGs, launchers).
     pub rifle_parts: HashMap<UnitArtKind, Vec<RiflePartData>>,
@@ -4608,6 +4609,7 @@ impl UnitRenderLibrary {
         let mut parts = HashMap::new();
         let mut part_roles = HashMap::new();
         let mut skeletons = HashMap::new();
+        let mut exposed_skin: HashMap<UnitArtKind, Vec<usize>> = HashMap::new();
         let mut skin_palettes = HashMap::new();
         let mut rifle_parts: HashMap<UnitArtKind, Vec<RiflePartData>> = HashMap::new();
         let mut bounds: HashMap<UnitArtKind, (Vec3, Vec3)> = HashMap::new();
@@ -4919,6 +4921,10 @@ impl UnitRenderLibrary {
                         continue;
                     }
                 }
+                if enable_skinning && (is_skin_material(&mat_key) || mat_key.contains("hand") ||
+                    matches!(nl.as_str(), "geo_hands" | "geo_base_hands")) {
+                    exposed_skin.entry(kind).or_default().push(sub_handles.len());
+                }
                 sub_handles.push((mesh_h, mat_h));
                 metas.push(meta);
                 roles.push((part_kind, pivot));
@@ -4967,6 +4973,7 @@ impl UnitRenderLibrary {
             parts,
             part_roles,
             skeletons,
+            exposed_skin,
             skin_palettes,
             rifle_parts,
             bounds,
@@ -5282,7 +5289,7 @@ impl UnitGpuTextures {
     }
 }
 
-fn unit_sampler() -> ImageSampler {
+pub(crate) fn unit_sampler() -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,

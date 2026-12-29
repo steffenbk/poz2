@@ -115,10 +115,11 @@ pub(crate) fn hud_app(w: &SimWorld, ctrl: PlayerControlState) -> App {
     app.insert_resource(ctrl);
     app.insert_resource(UiIconBank::default());
     app.init_resource::<CommanderModalState>();
+    let custom = w.player_custom_faction(0).map(|def| (def.clone(), w.stats.clone()));
     app.world_mut().commands().queue(move |world: &mut World| {
         let icons = UiIconBank::default();
         let mut cmds = world.commands();
-        spawn_coh2_bottom_and_commander_hud(&mut cmds, &icons, faction);
+        spawn_army_hud(&mut cmds, &icons, faction, custom.as_ref().map(|(def, db)| (def, db)));
     });
     app.update();
     app.add_systems(Update, sync_command_card_context);

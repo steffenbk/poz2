@@ -2728,6 +2728,8 @@ pub struct LobbyState {
     /// Seat whose army picker is open. A faction button opens it; picking an army or
     /// Cancel closes it.
     pub faction_picker_slot: Option<u8>,
+    pub(crate) custom_pick: Option<(String, String)>,
+    next_custom_pick: Option<(String, String)>,
     /// `0` is the commander grid, `1` is the intel-bulletin grid.
     pub loadout_tab: u8,
     /// Kept so older UI state still reads. Commanders and bulletins share one scrolling page, so this stays 0.
@@ -3170,6 +3172,8 @@ impl LobbyState {
             mods_page: 0,
             loadout_open: false,
             faction_picker_slot: None,
+            custom_pick: None,
+            next_custom_pick: None,
             loadout_tab: 0,
             loadout_page: 0,
             loadout_context: None,
@@ -3445,6 +3449,7 @@ pub enum LobbyButton {
     CloseLoadout,
     /// Army card in the faction picker, indexed into [`Faction::all`].
     FactionPick(u8),
+    PickCustomArmy,
     CloseFactionPicker,
     /// Open the personality dropdown for this AI seat.
     Archetype(u8),
@@ -3531,6 +3536,7 @@ pub enum LobbyTextRole {
     SeatLoadoutDetail(u8),
     /// `SELECT ARMY | <seat name>` over the faction picker.
     FactionPickerTitle,
+    CustomArmyName,
     LoadingTitle,
     /// `TEAM 1 (AXIS)`: a roster header.
     TeamTitle(u8),
@@ -5811,6 +5817,17 @@ fn spawn_faction_modal(root: &mut ChildBuilder<'_>, icons: &UiIconBank) {
                     });
                 spawn_button(
                     modal,
+                    LobbyButton::PickCustomArmy,
+                    "",
+                    Some(LobbyTextRole::CustomArmyName),
+                    Val::Px(330.0),
+                    36.0,
+                    16.0,
+                    ROW_BG,
+                    BRASS,
+                );
+                spawn_button(
+                    modal,
                     LobbyButton::CloseFactionPicker,
                     "Cancel",
                     None,
@@ -6674,6 +6691,15 @@ fn apply_button(state: &mut LobbyState, button: LobbyButton) {
         LobbyButton::SwapSides => team_sides::swap_sides(state),
         LobbyButton::Faction(slot) => open_faction_picker(state, slot),
         LobbyButton::FactionPick(index) => pick_faction(state, index),
+        LobbyButton::PickCustomArmy => {
+            if let Some(slot) = state.faction_picker_slot.take()
+                && custom_seat(state, slot as usize)
+                && let Some(pick) = state.next_custom_pick.take()
+            {
+                edit_slot(state, slot as usize, SlotEdit::Faction(Faction::Wehrmacht));
+                state.custom_pick = Some(pick);
+            }
+        }
         LobbyButton::CloseFactionPicker => state.faction_picker_slot = None,
         LobbyButton::Controller(slot) => edit_slot(state, slot as usize, SlotEdit::Controller),
         LobbyButton::Remove(slot) => remove_slot(state, slot as usize),
@@ -7892,6 +7918,9 @@ fn edit_slot(state: &mut LobbyState, idx: usize, edit: SlotEdit) {
         }
     };
     let faction_edit = matches!(edit, SlotEdit::Faction(_));
+    if idx == local_slot_index(state) {
+        state.custom_pick = None;
+    }
     match edit {
         SlotEdit::Faction(faction) => slot.faction_code = faction.code().to_string(),
         SlotEdit::Controller => {
@@ -10191,6 +10220,10 @@ fn default_faction(team: u8) -> &'static str {
 }
 
 /// Open the army picker for `slot`. A client may only open it on its own seat.
+fn custom_seat(state: &LobbyState, idx: usize) -> bool {
+    matches!(state.net, NetMode::Offline) && state.session_view.is_none() && is_local_human(state, idx)
+}
+
 fn open_faction_picker(state: &mut LobbyState, slot: u8) {
     let idx = slot as usize;
     let Some(seat) = state.lobby.slots.get(idx) else {
@@ -10215,6 +10248,11 @@ fn open_faction_picker(state: &mut LobbyState, slot: u8) {
         state.status_text = "Enemy armies stay hidden until the match starts.".into();
         return;
     }
+    state.next_custom_pick = if custom_seat(state, idx) {
+        state.native_mods.next_custom_army(state.custom_pick.as_ref().map(|p| p.0.as_str()))
+    } else {
+        None
+    };
     state.faction_picker_slot = Some(slot);
     state.archetype_menu_slot = None;
     state.loadout_context = None;
@@ -10893,6 +10931,7 @@ fn button_style(
         }
         LobbyButton::AddCpu(team) => (ROW_BG, BRASS_DIM, add_cpu_visible(state, team)),
         LobbyButton::SwapSides => (ROW_BG, BRASS, state.sets_rules()),
+        LobbyButton::PickCustomArmy => (ROW_BG, BRASS, state.next_custom_pick.is_some()),
         LobbyButton::FactionPick(index) => {
             let faction = Faction::all().get(index as usize).copied();
             let on = faction.is_some() && faction == picker_faction(state);
@@ -11114,6 +11153,11 @@ fn role_text(
             (hidden_armies::HIDDEN_LABEL.to_string(), MUTED)
         }
         LobbyTextRole::Faction(slot) => {
+            if custom_seat(state, slot as usize) && local_faction(state) == Faction::Wehrmacht
+                && let Some((_, name)) = &state.custom_pick
+            {
+                return (name.clone(), GOLD);
+            }
             let code = state
                 .lobby
                 .slots
@@ -11204,6 +11248,10 @@ fn role_text(
         LobbyTextRole::ArchetypeOption(index) => archetype_option_text(state, index),
         LobbyTextRole::ArchetypeTooltip => (state.hover_hint.unwrap_or(GENERALS_HINT).to_string(), PAPER),
         LobbyTextRole::FactionPickerTitle => (faction_picker_title(state), BRASS),
+        LobbyTextRole::CustomArmyName => (
+            state.next_custom_pick.as_ref().map(|(_, name)| format!("Mod: {name}")).unwrap_or_default(),
+            PAPER,
+        ),
         LobbyTextRole::LoadoutCardTitle(index) => card_title(state, index),
         LobbyTextRole::LoadoutCardSummary(index) => card_summary(state, index),
         LobbyTextRole::LoadoutMark(index) => {
@@ -13627,6 +13675,30 @@ mod tests {
         apply_button(&mut state, LobbyButton::LoadoutChip { slot: 0, which: 0 });
         assert!(state.loadout_open);
         assert!(!state.mods_modal_open);
+    }
+
+    #[test]
+    fn custom_army_picker_is_local_only() {
+        let Some(dir) = std::env::var_os("POZ2_TEST_ARMY_DIR") else { return };
+        let root = std::path::PathBuf::from(dir);
+        let pack = poz2_vfs::NativeModPack::load(&root).unwrap();
+        let mut state = LobbyState::new(Vec::new(), "maps/test.sgb", true);
+        state.native_mods = crate::mod_manager::ModManager::open(
+            vec![root.parent().unwrap().to_owned()], None, poz2_sim::ArmyStatsDb::defaults(),
+        );
+        crate::mod_manager::act(&mut state, &crate::mod_manager::ModAction::Toggle(pack.manifest.id));
+        apply_button(&mut state, LobbyButton::Faction(0));
+        assert!(button_style(&state, &[], LobbyButton::PickCustomArmy).2);
+        apply_button(&mut state, LobbyButton::PickCustomArmy);
+        assert_eq!(local_faction(&state), Faction::Wehrmacht);
+        let name = state.custom_pick.as_ref().unwrap().1.clone();
+        assert_eq!(role_text(&state, &[], LobbyTextRole::Faction(0)).0, name);
+        apply_button(&mut state, LobbyButton::Faction(1));
+        assert!(!button_style(&state, &[], LobbyButton::PickCustomArmy).2);
+        apply_button(&mut state, LobbyButton::CloseFactionPicker);
+        apply_button(&mut state, LobbyButton::Faction(0));
+        apply_button(&mut state, LobbyButton::FactionPick(0));
+        assert!(state.custom_pick.is_none());
     }
 
     #[test]

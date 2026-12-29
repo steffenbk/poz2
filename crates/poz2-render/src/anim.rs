@@ -1248,6 +1248,17 @@ pub(crate) fn stand_on_joints(
     unit_lib: &UnitRenderLibrary,
     pose: Option<&[Transform]>,
 ) -> Option<Rigged> {
+    stand_custom(commands, node, art_kind, unit_lib, pose, None)
+}
+
+pub(crate) fn stand_custom(
+    commands: &mut Commands,
+    node: Entity,
+    art_kind: UnitArtKind,
+    unit_lib: &UnitRenderLibrary,
+    pose: Option<&[Transform]>,
+    custom: Option<&crate::mod_rig::Infantry>,
+) -> Option<Rigged> {
     let parts = unit_lib.parts.get(&art_kind)?;
     let skel = unit_lib.skeletons.get(&art_kind)?;
     let skins = unit_lib.skin_palettes.get(&art_kind)?;
@@ -1268,7 +1279,28 @@ pub(crate) fn stand_on_joints(
         let parent = usize::try_from(bone.parent).ok().and_then(|p| out.joints.get(p).copied());
         commands.entity(parent.unwrap_or(node)).add_child(joint);
     }
-    for ((mesh, material), skin) in parts.iter().zip(skins) {
+    let mut retain = None;
+    if let Some((rig, skin)) = custom.and_then(|rig| rig.skins.get(&art_kind).map(|s| (rig, s))) {
+        let part = commands.spawn((
+            Mesh3d(rig.mesh.clone()), MeshMaterial3d(rig.material.clone()),
+            SkinnedMesh {
+                inverse_bindposes: skin.inverse_bindposes.clone(),
+                joints: skin.palette_to_skel.iter().map(|i| i.map_or(node, |j| out.joints[j])).collect(),
+            },
+        )).id();
+        commands.entity(node).add_child(part);
+        out.parts.push(part);
+        if !rig.uniform {
+            return Some(out);
+        }
+        // A uniform supplies the clothes and equipment. Keep the installed
+        // face and hands attached to the very same animated joints.
+        retain = Some(unit_lib.exposed_skin.get(&art_kind).map_or(&[][..], Vec::as_slice));
+    }
+    for (index, ((mesh, material), skin)) in parts.iter().zip(skins).enumerate() {
+        if retain.is_some_and(|indices| !indices.contains(&index)) {
+            continue;
+        }
         let mut part = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
         if let Some(skin) = skin {
             let joint = |bone: &Option<usize>| bone.map_or(node, |i| out.joints[i]);
@@ -1294,8 +1326,20 @@ pub fn spawn_skinned_soldier_parts(
     art_kind: UnitArtKind,
     unit_lib: &UnitRenderLibrary,
 ) -> bool {
+    spawn_rigged_soldier(commands, member_node, squad_id, slot_index, art_kind, unit_lib, None)
+}
+
+pub fn spawn_rigged_soldier(
+    commands: &mut Commands,
+    member_node: Entity,
+    squad_id: SquadId,
+    slot_index: usize,
+    art_kind: UnitArtKind,
+    unit_lib: &UnitRenderLibrary,
+    custom: Option<&crate::mod_rig::Infantry>,
+) -> bool {
     let Some(Rigged { joints: joint_entities, .. }) =
-        stand_on_joints(commands, member_node, art_kind, unit_lib, None)
+        stand_custom(commands, member_node, art_kind, unit_lib, None, custom)
     else {
         return false;
     };
